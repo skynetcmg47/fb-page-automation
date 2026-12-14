@@ -1,0 +1,8 @@
+/.proxy-credentials.dat
+/relay.pid
+/relay.log
+/__pycache__/
+**/__pycache__/
+/macros/
+/tools/*
+!/tools/macros/

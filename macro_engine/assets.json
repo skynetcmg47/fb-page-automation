@@ -1,0 +1,47 @@
+{
+  "source": "upstream touch binaries; macro_engine/native keyboard and framework",
+  "copiedAt": "2026-12-11",
+  "files": [
+    {
+      "path": "recorder-keyboard.apk",
+      "sha256": "31f945b064fbd018a8a5753a1509ff591ac8523f56aae9eed89fccb6e85d9848"
+    },
+    {
+      "path": "touch/arm64-v8a/touch-replay",
+      "sha256": "685949426401d59ffbcc22564ebd00bd4c27b64e463404f7505bb77ec2979bac"
+    },
+    {
+      "path": "touch/arm64-v8a/touch-stream",
+      "sha256": "fe80d74a108f4654542226dfe2c66aa95e73d4504501da01944e3879109f341a"
+    },
+    {
+      "path": "touch/armeabi-v7a/touch-replay",
+      "sha256": "717dcbfc521cc64b0b4b772a879ebbb73d6585e85d6cc5377b8b4746d5f772db"
+    },
+    {
+      "path": "touch/armeabi-v7a/touch-stream",
+      "sha256": "1b46a9f49273ae6f0a943d242297da414e1be413e8b6971f55304161f7a1f153"
+    },
+    {
+      "path": "touch/x86/touch-replay",
+      "sha256": "dded43c87684ec145de6df577169683290fee2704c45e1a297076ffdce0b1407"
+    },
+    {
+      "path": "touch/x86/touch-stream",
+      "sha256": "70417cc223acfe8eca58ac87146dfe22871162604ba101d279a863a271a8d934"
+    },
+    {
+      "path": "touch/x86_64/touch-replay",
+      "sha256": "3ed8105bedf49a46e65ddcea899a93a8e327229e4d28a2cc72e5047afac792ec"
+    },
+    {
+      "path": "touch/x86_64/touch-stream",
+      "sha256": "7006861b012b5f55de16424f28b8cc0a41213e99d534b990cb6b2998895da958"
+    },
+    {
+      "path": "touch-framework.jar",
+      "sha256": "4366bac8049dfc9800708bb2c83a1b1a44f05524d3b1855f053518b5deb70b08"
+    }
+  ],
+  "builtAt": "2026-12-11T14:57:16.258Z"
+}

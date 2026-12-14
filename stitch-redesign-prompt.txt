@@ -1,0 +1,44 @@
+Redesign "Android Tools," a simple Windows desktop app for managing Android phones connected through USB. This is a desktop utility, not an Android mobile app.
+
+Goal: make everyday tasks obvious, fast, and beginner-friendly. Keep one compact main window, clear sections, readable typography, generous spacing, and labeled buttons. Use a light neutral theme with teal accents. Avoid complex navigation, oversized cards, and dashboard clutter.
+
+Include all existing features:
+
+1. Device selection
+- Dropdown showing connected phones, model, serial number, and authorization status.
+- Refresh button; automatically select a single authorized phone.
+- Helpful empty/offline/unauthorized states explaining USB debugging and authorization.
+- Disable phone actions until an authorized device is selected.
+
+2. Screen mirroring
+- "Mirror & Control" button using scrcpy in a separate window.
+- Show when mirroring is already running for the selected phone.
+
+3. Proxy / VPN
+- Set Up Proxy, Change Credentials, Disconnect Proxy, and Check IP.
+- Show saved-credential status and results of public-IP checks.
+- Credentials dialog with host, port, username, masked password, or masked paste input using host:port:username:password.
+- Explain that saved credentials are encrypted.
+- Guide users to unlock their phone and approve VPN permission.
+- Require disconnect confirmation warning that direct internet may expose their real public IP.
+
+4. Photos & videos
+- Choose multiple files, view selected filenames and count, clear selection, and Copy to Phone.
+- Show transfer progress and individual failures.
+- Explain destinations: Pictures/Imports for photos, Movies/Imports for videos.
+- Preserve PC originals and existing phone files; verify gallery indexing.
+
+5. App installation
+- Install Facebook Lite, Install Gmail, and Install Meta Business Suite from local APKs.
+- Show installation progress, success, missing-APK errors, and other failures.
+
+6. Activity feedback
+- Persistent status area with progress bar and concise success/error messages.
+- Expandable detailed activity log.
+- Allow only one main operation at a time; keep the interface responsive.
+
+7. Safe closing
+- During an operation, offer "Keep Working" or "Close When Finished."
+- Explain that closing the app leaves existing mirroring, proxy relay, and VPN running.
+
+Deliver the main window, credentials dialog, disconnect confirmation, safe-close dialog, and key empty/loading/success/error states. Preserve existing functionality; do not invent unrelated features.
