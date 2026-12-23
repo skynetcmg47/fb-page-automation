@@ -103,8 +103,12 @@ def verify_index(adb, serial, destination, collection, expected_size, scan_timeo
         time.sleep(1)
 
 
-def copy_file(adb, serial, path, scan_timeout):
+def copy_file(adb, serial, path, scan_timeout, destination_directory=None):
     destination, collection = media_destination(path)
+    if destination_directory is not None:
+        if not re.fullmatch(r'/sdcard/(?:Movies|Pictures)/[A-Za-z0-9_-]+', destination_directory):
+            raise RuntimeError('Invalid media destination directory.')
+        destination = destination_directory + '/' + destination.rsplit('/', 1)[-1]
     expected_size = path.stat().st_size
     device_shell(adb, serial, 'mkdir', '-p', destination.rsplit('/', 1)[0])
     result = subprocess.run([str(adb), '-s', serial, 'push', str(path), destination],

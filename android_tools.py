@@ -13,8 +13,15 @@ import uuid
 
 import copy_media as media
 import random_media
+import remove_media
 import start_proxy as proxy
 from macro_tools import MacroTab
+from reel_tab import ReelTab
+import reels
+from post_tab import PostTab
+import posts
+from douyin_tab import DouyinTab
+import douyin
 
 SCRCPY_DIRECTORY = Path(__file__).resolve().parent / 'tools' / 'scrcpy'
 APPS_DIRECTORY = Path(__file__).resolve().parent / 'tools' / 'apps'
@@ -181,8 +188,11 @@ def run_worker(reader, writer):
             request = json.loads(reader.readline())
             action = request['action']
             if action not in ('discover', 'proxy', 'disconnect', 'check_ip', 'media', 'install_app',
-                              'random_media'):
+                              'random_media', 'remove_media', 'reels_pages', 'reels_publish', 'posts_pages', 'posts_publish',
+                              'douyin_pages', 'douyin_publish'):
                 raise RuntimeError('Unknown worker operation.')
+            if action == 'remove_media' and request.get('confirmed') is not True:
+                raise RuntimeError('Removing imported media requires explicit confirmation.')
             adb = proxy.find_adb(request.get('adb'))
             if action == 'discover':
                 devices = discover_devices(adb)
@@ -192,7 +202,20 @@ def run_worker(reader, writer):
                 if not serial:
                     raise RuntimeError('Select an authorized device first.')
                 serial = proxy.select_device(adb, serial, timeout=0)
-                if action == 'proxy':
+                if action in ('reels_pages', 'posts_pages', 'douyin_pages'):
+                    phone_type = posts.PostPhone if action == 'posts_pages' else reels.ReelPhone
+                    phone = phone_type(adb, serial, protocol.emit)
+                    phone.prepare()
+                    pages = phone.load_pages()
+                    result = {'ok': True, 'message': f'{len(pages)} Business Suite Pages loaded.',
+                              'pages': pages, 'serial': serial}
+                elif action == 'reels_publish':
+                    result = reels.run_publish_worker(adb, serial, request, protocol.emit, reader)
+                elif action == 'posts_publish':
+                    result = posts.run_publish_worker(adb, serial, request, protocol.emit, reader)
+                elif action == 'douyin_publish':
+                    result = douyin.run_publish_worker(adb, serial, request, protocol.emit, reader)
+                elif action == 'proxy':
                     if proxy.CREDENTIALS.exists():
                         try:
                             config = proxy.load_config()
@@ -212,24 +235,38 @@ def run_worker(reader, writer):
                 elif action == 'install_app':
                     message = install_local_app(adb, serial, request.get('app_id'))
                     result = {'ok': True, 'message': message}
+                elif action == 'remove_media':
+                    result = remove_media.remove_imported_media(adb, serial, protocol.emit)
                 elif action == 'random_media':
                     count = random_media.validate_count(request.get('count'))
+                    photo_type = random_media.validate_photo_type(
+                        request.get('photo_type', random_media.DEFAULT_PHOTO_TYPE))
+                    random_media.require_pillow()
                     failures = 0
                     with tempfile.TemporaryDirectory(prefix='android-random-photos-') as directory:
                         for index in range(1, count + 1):
                             path = None
+                            edited_path = None
                             protocol.emit('progress', current=index - 1, total=count,
-                                          message=f'Downloading random photo {index}/{count} from Picsum')
+                                          message=f'Downloading random photo {index}/{count} '
+                                                  f'({random_media.PHOTO_TYPES[photo_type]})')
                             try:
-                                path = random_media.download_image(directory)
+                                path = random_media.download_image(directory, photo_type=photo_type,
+                                                                   index=index - 1)
+                                protocol.emit('progress', current=index - 1, total=count,
+                                              message=f'Editing random photo {index}/{count} '
+                                                      '(subtle color/crop changes; removing metadata)')
+                                edited_path = random_media.prepare_image(path)
                                 protocol.emit('progress', current=index - 1, total=count,
                                               message=f'Importing random photo {index}/{count}')
-                                destination = media.copy_file(adb, serial, path, scan_timeout=30)
+                                destination = media.copy_file(adb, serial, edited_path, scan_timeout=30)
                                 print(f'Library verified: {destination}', flush=True)
                             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                                 failures += 1
                                 print(f'FAILED: random photo {index}/{count}: {error}', flush=True)
                             finally:
+                                if edited_path is not None:
+                                    edited_path.unlink(missing_ok=True)
                                 if path is not None:
                                     path.unlink(missing_ok=True)
                             protocol.emit('progress', current=index, total=count,
@@ -319,6 +356,7 @@ class AndroidToolsApp:
         self.devices = []
         self.files = []
         self.process = None
+        self.worker_action = None
         self.scrcpy_processes = {}
         self.busy = False
         self.close_when_finished = False
@@ -327,12 +365,17 @@ class AndroidToolsApp:
         self.refresh_timer = None
         self.pending_result = None
         self.macro_tab = None
+        self.reel_tab = None
+        self.post_tab = None
+        self.douyin_tab = None
         self.events = queue.Queue()
         self.status = tk.StringVar(root, value='Connect phone by USB and enable USB debugging.')
         self.device_hint = tk.StringVar(root, value='Refresh to find connected devices.')
         self.credential_status = tk.StringVar(root)
         self.file_count = tk.StringVar(root, value='No files selected')
         self.random_count = tk.StringVar(root, value='1')
+        self.random_photo_type = tk.StringVar(
+            root, value=random_media.PHOTO_TYPES[random_media.DEFAULT_PHOTO_TYPE])
         root.title('Android Tools')
         root.geometry('760x840')
         root.minsize(620, 740)
@@ -396,6 +439,9 @@ class AndroidToolsApp:
         self.clear_button.pack(side='left', padx=(0, 8))
         self.copy_button = ttk.Button(buttons, text='Copy to Phone', command=self.copy_files)
         self.copy_button.pack(side='left', padx=(0, 8))
+        self.remove_media_button = ttk.Button(buttons, text='Remove Imported Media',
+                                              command=self.remove_imported_media)
+        self.remove_media_button.pack(side='left', padx=(0, 8))
         ttk.Label(buttons, textvariable=self.file_count).pack(side='left')
         self.file_list = tk.Listbox(media_frame, height=4, exportselection=False)
         self.file_list.grid(row=1, column=0, sticky='ew')
@@ -410,10 +456,16 @@ class AndroidToolsApp:
         self.random_count_box = ttk.Spinbox(random_frame, from_=1, to=random_media.MAX_COUNT,
                                            textvariable=self.random_count, width=4)
         self.random_count_box.pack(side='left', padx=(0, 8))
+        self.random_type_box = ttk.Combobox(random_frame, textvariable=self.random_photo_type,
+                                            values=list(random_media.PHOTO_TYPES.values()),
+                                            state='readonly', width=23)
+        self.random_type_box.pack(side='left', padx=(0, 8))
         self.random_button = ttk.Button(random_frame, text='Download Random Photos',
                                         command=self.download_random_photos)
         self.random_button.pack(side='left')
-        ttk.Label(media_frame, text='Picsum: 1080 x 1920 portrait. Temporary PC downloads; imports to phone.',
+        ttk.Label(media_frame, text='1000 x 1000 square JPEGs. People: Pravatar. Scenery: Picsum. Mixed alternates both.\n'
+                                  'Automatic subtle color/crop edits; metadata removed. Requires Pillow.\n'
+                                  'Temporary PC downloads; imports to phone. Photos can repeat.',
                   wraplength=670).grid(row=4, column=0, columnspan=2, sticky='w', pady=(6, 0))
 
         apps_frame = ttk.LabelFrame(tools_frame, text='Apps', padding=8)
@@ -437,6 +489,12 @@ class AndroidToolsApp:
 
         self.macro_tab = MacroTab(self, self.notebook)
         self.notebook.add(self.macro_tab.frame, text='Macros')
+        self.reel_tab = ReelTab(self, self.notebook)
+        self.notebook.add(self.reel_tab.frame, text='Facebook Reels')
+        self.post_tab = PostTab(self, self.notebook)
+        self.notebook.add(self.post_tab.frame, text='Facebook Posts')
+        self.douyin_tab = DouyinTab(self, self.notebook)
+        self.notebook.add(self.douyin_tab.frame, text='Douyin Reels')
         log_frame = ttk.LabelFrame(frame, text='Progress', padding=8)
         log_frame.grid(row=2, column=0, sticky='nsew', pady=(0, 8))
         log_frame.rowconfigure(0, weight=1)
@@ -473,12 +531,20 @@ class AndroidToolsApp:
                                 (self.choose_button, not blocked),
                                 (self.clear_button, not blocked and bool(self.files)),
                                 (self.copy_button, not blocked and ready and bool(self.files)),
+                                (self.remove_media_button, not blocked and ready),
                                 (self.random_button, not blocked and ready),
                                 (self.random_count_box, not blocked and ready)):
             button.configure(state='normal' if enabled else 'disabled')
         self.device_box.configure(state='disabled' if blocked else 'readonly')
+        self.random_type_box.configure(state='readonly' if not blocked and ready else 'disabled')
         if self.macro_tab:
             self.macro_tab.update_controls()
+        if self.reel_tab:
+            self.reel_tab.update_controls()
+        if self.post_tab:
+            self.post_tab.update_controls()
+        if self.douyin_tab:
+            self.douyin_tab.update_controls()
         self.credential_status.set('Saved credentials found' if proxy.CREDENTIALS.exists()
                                    else 'Credentials needed on first setup')
         if device:
@@ -592,6 +658,21 @@ class AndroidToolsApp:
             request['files'] = [str(path) for path in self.files]
             self.start_worker(request, f'Preparing {len(self.files)} files...')
 
+    def remove_imported_media(self):
+        request = self.device_request('remove_media')
+        if not request or (self.macro_tab and self.macro_tab.locked):
+            return
+        if messagebox.askyesno(
+                'Remove Imported Media',
+                f'Permanently delete all imported photos and videos from {request["serial"]}?\n\n'
+                'This removes photos/videos in Pictures/Imports, Movies/Imports, and '
+                'app-created AndroidToolsReel_* video albums, including their phone gallery/library entries. '
+                'Files placed manually in these import folders are also removed.\n\n'
+                'Camera photos, other albums, and PC originals are kept. '
+                'This cannot be undone.', parent=self.root, icon='warning', default='no'):
+            request['confirmed'] = True
+            self.start_worker(request, f'Removing imported photos/videos from {request["serial"]}...')
+
     def download_random_photos(self):
         request = self.device_request('random_media')
         if not request or (self.macro_tab and self.macro_tab.locked):
@@ -604,7 +685,15 @@ class AndroidToolsApp:
                                  parent=self.root)
             return
         request['count'] = count
-        self.start_worker(request, f'Preparing {count} random photos from Picsum...')
+        photo_type = next((key for key, label in random_media.PHOTO_TYPES.items()
+                           if label == self.random_photo_type.get()), None)
+        try:
+            request['photo_type'] = random_media.validate_photo_type(photo_type)
+        except RuntimeError as error:
+            messagebox.showerror('Invalid Photo Type', str(error), parent=self.root)
+            return
+        self.start_worker(request, f'Preparing {count} random photos '
+                                   f'({random_media.PHOTO_TYPES[photo_type]})...')
 
     def install_app(self, app_id):
         request = self.device_request('install_app')
@@ -632,6 +721,7 @@ class AndroidToolsApp:
         if self.busy or (self.macro_tab and self.macro_tab.locked and request.get('action') != 'discover'):
             return
         self.busy = True
+        self.worker_action = request.get('action')
         self.pending_result = None
         self.status.set(status)
         self.append_log(status)
@@ -682,6 +772,16 @@ class AndroidToolsApp:
         event_type = event['type']
         if event_type == 'macro':
             self.macro_tab.handle_event(event)
+        elif event_type == 'reel_status':
+            self.reel_tab.handle_status(event)
+        elif event_type == 'post_status':
+            self.post_tab.handle_status(event)
+        elif event_type == 'douyin_status':
+            self.douyin_tab.handle_status(event)
+        elif event_type == 'douyin_queue':
+            self.douyin_tab.handle_queue(event)
+        elif event_type == 'douyin_job':
+            self.douyin_tab.job_directory.set(event['directory'])
         elif event_type == 'log':
             self.append_log(event['message'])
         elif event_type == 'progress':
@@ -723,6 +823,7 @@ class AndroidToolsApp:
             self.poll_timer = self.root.after(75, self.poll_events)
 
     def finish(self, result):
+        action = self.worker_action
         determinate = str(self.progress['mode']) == 'determinate'
         completed = self.progress['value'] if determinate else 0
         self.progress.stop()
@@ -735,6 +836,7 @@ class AndroidToolsApp:
                 pass
             self.process = None
         self.busy = False
+        self.worker_action = None
         self.pending_result = None
         if 'devices' in result:
             previous = self.selected_device()
@@ -754,6 +856,9 @@ class AndroidToolsApp:
                 self.device_box.set('')
             self.device_hint.set('No devices found. Connect USB, enable USB debugging, then Refresh.'
                                  if not self.devices else 'Choose an authorized device from the list.')
+        self.reel_tab.finish(action, result)
+        self.post_tab.finish(action, result)
+        self.douyin_tab.finish(action, result)
         message = result['message']
         self.status.set(message)
         self.append_log(message)

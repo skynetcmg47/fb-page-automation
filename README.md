@@ -4,9 +4,9 @@
 
 **Double-click `android-tools.cmd`.** One plain Windows window covers proxy
 setup, photo/video imports, local APK installation, macros, and scrcpy screen mirroring/control. Python 3.9+
-with Tcl/Tk is required; no pip
-packages are needed. The launcher opens windowless Python, with no console
-prompts during normal use. Existing command-line launchers still work.
+with Tcl/Tk is required. Random photo downloads additionally require Pillow;
+other tools need no pip packages. The launcher opens windowless Python, with no
+console prompts during normal use. Existing command-line launchers still work.
 
 **Tools** contains existing proxy, media, and APK actions. **Macros** contains
 recording and replay. Device selection, scrcpy, and Progress are shared between
@@ -37,6 +37,13 @@ automatically. Offline/unauthorized devices are shown but cannot run operations.
   connection it reports an error. Use **Set Up Proxy** to reconnect after disconnecting.
 - **Choose Files** adds one or multiple photos/videos. **Clear** empties the
   selection; **Copy to Phone** imports them and verifies gallery indexing.
+- **Remove Imported Media** permanently deletes photos/videos in the selected
+  phone's `Pictures/Imports`, `Movies/Imports`, and app-created `AndroidToolsReel_*`
+  video albums, including random photos and imported Reel/Douyin videos. Confirmation
+  is required (default: No). Matching media placed manually in these import folders
+  is also removed. Gallery/library entries are deleted and remaining files/entries
+  are checked. Camera photos, other albums, and PC originals are kept. Symlinked
+  paths are never deleted. Progress reports partial failures; deletion cannot be undone.
 - **Install Facebook**, **Install Facebook Lite**, **Install Gmail**, and **Install Meta Business Suite**
   install the corresponding local APK on the selected phone. See **Install apps** below.
 - **Progress** shows worker output, file counts, completion, and errors. One
@@ -49,6 +56,234 @@ close scrcpy, disable VPN lockdown, or restore direct internet. Keep PC and USB 
 An unreadable saved credential file is reported, not deleted automatically;
 use **Change Credentials** to explicitly replace it. Secrets are not placed in
 worker command lines or progress logs. Phone/cloud backup settings are unchanged.
+
+### Douyin Reels
+
+The **Douyin Reels** tab accepts a long list of Douyin links or pasted share text,
+downloads through Savetik, and cleans each file with the sibling `video-processor`
+project. Each video publishes to **one** selected Facebook Page, rotating through
+checked Pages in loaded list order. More links can be added while running.
+Use videos you have permission to download and publish.
+
+Setup:
+
+- Keep the cleaner at `../video-processor` relative to this project. Install its
+  SEI dependencies with `python -m pip install -e "../video-processor[sei]"`.
+- Cleaning requires Python 3.11+, PyAV, FFmpeg and FFprobe. The worker prefers the
+  cleaner project's `.venv/Scripts/python.exe` when present, otherwise its own
+  Python interpreter. Existing tools keep their previous Python requirements.
+- Keep selected phone unlocked with Business Suite in English, signed in with
+  access to selected Pages. Close existing composers or comment screens first.
+- For **Auto Link** comments, keep Node/npm and the configured sibling `shortlink`
+  project available. Its existing environment/secret configuration is reused;
+  this app does not read, display or copy its credentials.
+- Unicode Page names first use an unchanged ASCII segment when available (for
+  example, `Damir Toma` for the reported Page name). Results must still match
+  the full original Page name and business/account exactly. Search text is not
+  treated as Page identity, and no accents are removed from identity checks.
+- When starting a session with Unicode Page names, an optional consent prompt
+  allows Recorder keyboard fallback if ASCII search cannot uniquely identify
+  the Page or no useful ASCII segment exists. Without consent, no keyboard is
+  installed or selected automatically. With consent, the bundled helper may be
+  installed/enabled and selected temporarily; previous keyboard/subtype is
+  restored after each Unicode input, unless you change keyboards manually.
+  Macro Setup is not required to leave Recorder keyboard selected.
+
+1. Select device, open **Douyin Reels**, then **Load Pages**. Check individual
+   Pages, **Select All Pages**, or **Select All Visible** after filtering. Hidden
+   selections stay checked; duplicate names within one group are blocked.
+   Successful loads save Pages per phone and restore automatically when selecting
+   that phone, including after restarting Android Tools. Selections and publishing
+   results are not saved. The button becomes **Reload Pages** to scan again;
+   failed reloads retain the previous list. Saved lists do not expire, so reload
+   after changing the Business Suite account or its available Pages. Lists and
+   timestamps live in `%LOCALAPPDATA%\AndroidTools\douyin-pages.json` (under the
+   home directory when `LOCALAPPDATA` is unavailable).
+2. Paste one video per line: `https://v.douyin.com/.../`,
+   `https://www.douyin.com/video/...`, or share text containing one video link.
+   Invalid lines are reported independently. Profiles, collections and photo
+   carousels remain unsupported. Repeated normalized links/video IDs are skipped
+   within the session, including later additions. Identical downloaded files are
+   also blocked before cleaning/publication; different short-link aliases with
+   different encodings cannot always be recognized as the same source video.
+3. Enter required **Reel title / caption**. Choose comment mode **None**, **Manual**,
+   or **Auto Link**. Caption and manual comment accept printable ASCII only;
+   caption is the existing Reel caption, not a separate Facebook title field.
+   Empty manual comment also skips commenting.
+4. Click **Start Douyin Queue** and confirm immediate publication. Selected Pages,
+   caption and comment mode stay fixed during the session. Every accepted video
+   keeps its assigned Page even if download, cleaning or publication fails.
+5. Paste more lines and click **Add to Queue** while running (up to 1 MiB per
+   addition; split larger lists). Input clears after acknowledgment unless errors
+   need correction. Empty queue waits for more links without touching the phone.
+   **Stop Session** prevents new jobs and safely resolves any current submission.
+6. Check the per-video queue's **Reel** and **Comment** columns; double-click for
+   details. Completed video results remain separate even when Pages repeat.
+   **Open Job Folder** opens retained artifacts.
+7. If a session stops, inspect the last failed/Unknown job and return Meta Business
+   Suite to Home. **Continue Remaining Jobs** becomes available after the worker
+   exits and continues only jobs that never entered the publication pipeline.
+   Original video/Page assignments, caption, comment mode and keyboard permission
+   remain fixed. Published, Failed and Unknown jobs are never retried. Home must
+   be verified before continuation; if it cannot be verified, remaining jobs stay
+   available for another manual continuation attempt.
+8. After restarting the app, use **Load Stopped Session** to select `session.json`
+   in the retained session folder, with the original Android device selected.
+   Loading does not publish anything; click **Continue Remaining Jobs** and confirm
+   when ready. Sessions created before safe-continuation metadata was added cannot
+   be resumed automatically. Sessions never auto-resume or retry uncertain posts.
+
+Page discovery can enumerate the full list once when loading/refreshing Pages.
+Each publication then uses Business Suite's **Search for accounts and profiles**
+box, not scrolling to locate a Page. Exact Page name and business/account must
+match, and Home identity must verify. Missing search or ambiguous/unverifiable
+results fail safely with no scrolling fallback.
+Page search/selection is preflighted before downloading the assigned video.
+Keyboard restoration failure stops the session; it is not silently ignored.
+
+**Auto Link** runs `npm run link -- "https://readmore24.online/nbwt4d"` in
+`../shortlink` after each Reel is verified Published. It accepts one fresh HTTPS
+URL from the configured short-link origin and posts that URL as the Page's
+comment. Command timeout is 30 seconds. Generation or comment failure leaves the
+Reel published and continues when Home recovery is safe. Unknown comments or
+publications are never automatically resubmitted; inspect the Page manually.
+An unsafe publication state or unrecoverable phone screen stops remaining jobs.
+
+Cleaning removes identifying MP4 tags and positively matched H.264 encoder SEI,
+without cropping, visual edits or re-encoding. **It does not detect or remove
+proprietary invisible pixel/audio watermarks.** Unknown SEI may remain. Missing
+dependencies, unsupported inspection, cleaner failure or incomplete verification
+stop publication; the original file is never used as an uncleaned fallback.
+
+Jobs remain under `%LOCALAPPDATA%/AndroidTools/douyin-jobs/<job-id>/` (fallback:
+`~/AndroidTools/douyin-jobs/`). Successful stages retain `original.mp4`,
+`cleaned.mp4`, `cleaning-report.json` and `result.json`; originals are never
+overwritten. Imported videos also remain on phone. Savetik/CDN access challenges,
+rate limits and unsupported responses stop safely; no challenge bypass or automatic
+download retries are attempted. Downloads have a 1 GiB / 20-minute limit.
+
+Each session also keeps `<session-id>/session.json` plus per-video status JSON
+files. Assignments are written before publication; per-video status files update
+during processing, and the session summary includes all accepted jobs at exit.
+These files retain results for manual inspection, not automatic retry/resume.
+
+Comments target the exact newly verified Reel and selected Page, not an arbitrary
+first Reel. Submission happens once, followed by matching-text/Page verification.
+Failed or uncertain commenting never changes a verified Reel's **Published**
+status. An uncertain comment is **Unknown** and is never automatically retried;
+inspect before rerunning, since rerunning republishes the Reel too. Remaining
+Pages continue only after recovery to verified Home. Overall success requires
+all requested Reels and comments to be verified.
+
+**Stop After Current Page** cancels download between chunks, waits for an active
+cleaner to finish safely without uploading, or prevents further submissions.
+Already submitted Reels/comments are verified before stopping. Existing draft
+comments are preserved and never overwritten.
+
+### Facebook Reels
+
+The **Facebook Reels** tab publishes one Windows video with one shared title/caption
+to multiple selected Facebook Pages through the logged-in Meta Business Suite app.
+No Meta API token, root, keyboard installation, or additional Python packages are
+required. Keep Business Suite in English, the phone unlocked, and do not touch the
+phone or use scrcpy controls while loading Pages or publishing.
+
+1. Select an authorized phone, open **Facebook Reels**, and click **Load Pages**.
+   Pages are grouped by the business/account labels shown in Business Suite.
+   Login, permission prompts, and existing drafts must be handled manually first.
+2. Filter by business/account or search; Ctrl/Shift selects multiple rows.
+   **Select All Visible** adds visible Pages to selection; hidden selections remain
+   selected. **Clear Selection** clears every selection. Duplicate Page names within
+   the same group are marked **Ambiguous** and cannot be selected for publication.
+3. Click **Choose Video** and select one nonempty video from the PC. Enter required
+   **Reel title / caption**. This is the Reel's caption, not a separate title field.
+   Only printable ASCII is supported; Unicode, emoji, newlines, and control
+   characters are rejected before the batch starts. Punctuation is safely quoted.
+4. Click **Publish Reels** and review the confirmation listing the device, video,
+   caption, and all selected Pages. Confirm once to publish immediately to Facebook.
+   Scheduling, Instagram cross-posting, boosting, and music editing are not included.
+
+The video is copied once into a unique `Movies/AndroidToolsReel_<batch>` album.
+Copy size and Android media-library indexing are verified before composition.
+Only that album's single video is selected; the script never assumes the first
+video in Gallery is the right one. Windows originals and phone imports are kept.
+The phone must support the video's format; this tool does not transcode it.
+
+New Pages showing **No reels to show yet** are treated as empty; their **Create reel**
+button is never opened by the pre-publish content check.
+
+Each Page is switched and verified before publishing. **Published** requires a
+new entry in Published Reels with the matching caption and a recent device-local
+timestamp, distinguishable from content seen before submission. Verification
+polls for up to 180 seconds. Animated previews can block Android's UI hierarchy;
+the editor's **Next** button alone can fall back to built-in Windows English OCR.
+This requires the known editor activity and all six toolbar labels in their
+expected order. Screenshots stay local and temporary files are removed. If English
+OCR is unavailable or the layout cannot be verified, the batch stops safely;
+coordinates are never guessed, and OCR never taps Share. Other unreadable or
+unsupported composer screens also stop safely. Long captions that are truncated in Reel
+insights may not be verifiable; use short captions when testing.
+
+Safe failures before Share may continue to the next Page only after recovery to
+Home. A failure after Share is **Unknown**, stops the batch, and is never retried
+automatically: inspect that Page before another attempt to avoid duplicate posts.
+**Stop After Current Page** prevents starting another Page and completes current
+submission verification; if Share has not been attempted, it can stop earlier.
+Remaining Pages become **Skipped**. Double-click a Page row for result details.
+Results remain visible for the current app session; reloading Pages or closing
+the app clears them. Changing the device clears the loaded list and selection.
+
+Reels work shares the Tools/Macros operation lock and Progress log. Tab switching
+and screen mirroring remain available, but manual phone input can invalidate the
+automation. No proxy/VPN settings or account access are changed. No live posts
+are needed to run the mocked Python tests:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+### Facebook Posts
+
+Use **Facebook Posts** to publish the same text to one or more Facebook Pages
+through the selected phone's Meta Business Suite app. No video file is required.
+
+1. Select an authorized phone, keep it unlocked, and use Business Suite in English.
+2. Open **Facebook Posts > Load Pages**. Filter by business/account or search,
+   then select Pages with Ctrl/Shift or **Select All Visible**. Hidden selections
+   remain selected; ambiguous names cannot be published.
+3. Enter **Post text**, for example:
+   `Check this video out: https://www.facebook.com/share/r/199duzEVFV/`
+   Text and URL punctuation are preserved. Printable ASCII only; blank text,
+   Unicode, emoji, newlines, and control characters are rejected.
+4. Click **Publish Posts**, review the full text, device, and target Pages, and
+   confirm immediate publication. Each selected Page receives identical text.
+
+Links are entered as text; Business Suite controls any link preview. The tool does
+not download or upload linked videos, invoke Reel sharing, schedule posts, create
+ads, or share to Instagram. Facebook-only destination and exact composer text are
+verified before submission. Existing drafts are never overwritten or discarded;
+safe recovery discards only the composer opened by this batch.
+
+Publication uses Business Suite's **Published > Posts > List** view. A new entry
+must match the complete text and a recent device-local timestamp, distinct from
+the pre-submit snapshot. Verification polls for up to 180 seconds. Truncated text,
+unsupported list layouts, or uncertain results cannot prove success. **Unknown**
+stops the batch without automatic retry; inspect the Page before trying again.
+Safe failures before submission can continue only after recovery to Home.
+
+On Windows, built-in image support verifies **Publish now** selected and **Boost
+post** unchecked using indicators located from the UI hierarchy. The supported
+review screen uses the light theme. Unsupported indicators or unreadable states
+stop safely; publication coordinates are never guessed. Screenshots stay local
+and temporary files are removed. No extra image library or keyboard is installed.
+
+**Stop After Current Page** prevents further submissions and finishes verification
+of any post already submitted. Each Page shows **Pending**, **Publishing**,
+**Published**, **Failed**, **Unknown**, or **Skipped**; double-click for details.
+Posts and Reels keep independent text, selections, and results while sharing the
+global device-operation/Macros lock. Reloading Pages or changing devices clears
+the loaded Posts selection; results are session-only. Keep the phone untouched
+during automation. Tests use mocks and never publish live posts.
 
 ### Macros
 
@@ -235,22 +470,54 @@ outside the current app session are not tracked or closed by Android Tools.
 ## Download random photos to the phone
 
 In **Android Tools**, select an authorized phone, then use **Photos / Videos**:
-set **Random photos** to 1-50 (default: 1) and click **Download Random Photos**.
-Each action downloads random 1080 x 1920 portrait JPEGs from Picsum on the PC,
-then imports them into the selected phone's `Pictures/Imports` gallery folder.
-No API key or extra Python packages are needed. PC internet is required;
-phone internet is not. Downloads use the PC network, not the phone's VPN.
+set **Random photos** to 1-50 (default: 1), choose a photo type, and click
+**Download Random Photos**:
 
-The window stays responsive. Progress shows downloads, imports, errors, and
-the final count of photos copied and indexed. Existing local-file selection
+- **People / avatars** (default): face-focused sample portraits from Pravatar.
+- **Mixed: people + scenery**: alternates Pravatar portraits and Picsum photos,
+  starting with a portrait. Select at least two photos to include both sources.
+- **Scenery**: random Picsum photos, without a people/face filter.
+
+Each action downloads square JPEGs on the PC, automatically edits them, then
+imports them into the selected phone's `Pictures/Imports` gallery folder. Square images avoid the
+old tall crop when choosing a profile picture; circular crops can still trim
+corners. Local files chosen with **Choose Files** remain unchanged.
+These are third-party sample images; use images you have permission to use for
+public profiles.
+No API key is needed. Install Pillow for this feature using the same Python
+interpreter as Android Tools:
+
+```powershell
+py -3 -m pip install Pillow
+```
+
+If Pillow is missing, Progress gives an installation command for the worker's
+exact interpreter before any downloads begin. Other tools still work without it.
+PC internet is required; phone internet is not. Downloads use the PC network,
+not the phone's VPN.
+
+Each photo receives a randomized 1-3% center crop from each edge, brightness
+and contrast factors of 0.96-1.04, and a saturation factor of 0.94-1.06. EXIF
+orientation is applied first. Photos are resized to 1000 x 1000 and exported
+as fresh RGB JPEGs at quality 92, without source EXIF (including GPS), IPTC,
+XMP, comments, or color profiles. Exported photos are decoded for verification
+and must differ from downloaded bytes before import. Processing failures never
+fall back to importing the original.
+
+These edits do not remove visible logos or guarantee invisible-watermark
+removal, duplicate-detector evasion, or globally unique content.
+
+The window stays responsive. Progress shows downloads, editing, imports,
+errors, and the final count of photos copied and indexed. Existing local-file selection
 is unchanged. Conflicting tools and device changes are locked during import.
 Random selection can repeat photos; unique content is not guaranteed.
 
 Downloads have a 30-second network timeout and a 20 MB limit per image.
 Empty, non-JPEG, oversized, or incomplete responses are rejected before copy.
+Decoded images above 20 megapixels and decompression-bomb warnings are rejected.
 Failed images are reported while remaining images continue; no automatic retry
-occurs. Temporary PC files are removed after each attempt, and the temporary
-directory is cleaned when the operation exits normally, including handled
+occurs. Downloaded and edited temporary PC files are removed after each attempt,
+and the temporary directory is cleaned when the operation exits normally, including handled
 failures. No persistent PC download folder is kept. Force-killing the worker
 or a PC crash can leave temporary files in the OS temporary folder.
 

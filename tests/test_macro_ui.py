@@ -53,21 +53,42 @@ class MacroUiTests(unittest.TestCase):
 
     def test_separate_tabs_preserve_tools_and_shared_device_controls(self):
         self.assertEqual([self.app.notebook.tab(item, 'text') for item in self.app.notebook.tabs()],
-                         ['Tools', 'Macros'])
+                         ['Tools', 'Macros', 'Facebook Reels', 'Facebook Posts', 'Douyin Reels'])
         self.assertEqual(str(self.app.proxy_button['state']), 'normal')
         self.assertEqual(str(self.tab.record_button['state']), 'normal')
         self.assertEqual(str(self.tab.setup_button['state']), 'normal')
 
     def test_random_photos_default_count_and_selected_device_request(self):
         self.assertEqual(self.app.random_count.get(), '1')
+        self.assertEqual(self.app.random_photo_type.get(), 'People / avatars')
+        self.assertEqual(str(self.app.random_type_box['state']), 'readonly')
         self.assertEqual(str(self.app.random_button['state']), 'normal')
         self.app.files = [Path('existing.jpg')]
         self.app.random_count.set('3')
         with mock.patch.object(self.app, 'start_worker') as start:
             self.app.random_button.invoke()
         self.assertEqual(start.call_args.args[0], {
-            'action': 'random_media', 'adb': self.app.adb, 'serial': 'PHONE', 'count': 3})
+            'action': 'random_media', 'adb': self.app.adb, 'serial': 'PHONE', 'count': 3,
+            'photo_type': 'people'})
         self.assertEqual(self.app.files, [Path('existing.jpg')])
+
+    def test_random_photos_send_selected_photo_type(self):
+        for label, photo_type in (('People / avatars', 'people'),
+                                  ('Mixed: people + scenery', 'mixed'), ('Scenery', 'scenery')):
+            with self.subTest(photo_type=photo_type), \
+                    mock.patch.object(self.app, 'start_worker') as start:
+                self.app.random_photo_type.set(label)
+                self.app.random_button.invoke()
+                self.assertEqual(start.call_args.args[0]['photo_type'], photo_type)
+                self.assertIn(label, start.call_args.args[1])
+
+    def test_random_photos_reject_invalid_photo_type(self):
+        self.app.random_photo_type.set('unknown')
+        with mock.patch('android_tools.messagebox.showerror') as error, \
+                mock.patch.object(self.app, 'start_worker') as start:
+            self.app.random_button.invoke()
+        error.assert_called_once()
+        start.assert_not_called()
 
     def test_facebook_button_sends_selected_device_request(self):
         self.assertEqual(str(self.app.facebook_button['state']), 'normal')
@@ -110,6 +131,7 @@ class MacroUiTests(unittest.TestCase):
                 self.app.update_controls()
                 self.assertEqual(str(self.app.random_button['state']), 'disabled')
                 self.assertEqual(str(self.app.random_count_box['state']), 'disabled')
+                self.assertEqual(str(self.app.random_type_box['state']), 'disabled')
                 with mock.patch.object(self.app, 'start_worker') as start:
                     self.app.download_random_photos()
                 start.assert_not_called()
@@ -118,6 +140,7 @@ class MacroUiTests(unittest.TestCase):
         self.event({'type': 'state', 'state': 'recording', 'message': 'Recording'})
         self.assertEqual(str(self.app.random_button['state']), 'disabled')
         self.assertEqual(str(self.app.random_count_box['state']), 'disabled')
+        self.assertEqual(str(self.app.random_type_box['state']), 'disabled')
         with mock.patch.object(self.app, 'start_worker') as start:
             self.app.download_random_photos()
         start.assert_not_called()
