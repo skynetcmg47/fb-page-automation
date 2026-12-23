@@ -1,7 +1,10 @@
 import json
+import csv
+import io
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 
 from start_proxy import hidden_process_options
@@ -30,8 +33,6 @@ def preview_next_point(result):
 
 
 def read_preview(adb, serial):
-    if os.name != 'nt':
-        raise RuntimeError('Animated preview fallback requires Windows English OCR.')
     script = Path(__file__).with_suffix('.ps1')
     powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
     with tempfile.TemporaryDirectory(prefix='android-reel-preview-') as directory:
@@ -42,6 +43,8 @@ def read_preview(adb, serial):
                                         **hidden_process_options())
         if screenshot.returncode or not image.is_file() or not 32 < image.stat().st_size < 20 * 1024 * 1024:
             raise RuntimeError('Cannot capture editor preview safely.')
+        if os.name != 'nt':
+            return preview_next_point(read_tesseract(image))
         result = subprocess.run([str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
                                  '-ExecutionPolicy', 'Bypass', '-File', str(script), '-ImagePath', str(image)],
                                 capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -52,3 +55,28 @@ def read_preview(adb, serial):
             return preview_next_point(json.loads(result.stdout))
         except (ValueError, KeyError, TypeError) as error:
             raise RuntimeError('Invalid Windows OCR result. No fallback tap made.') from error
+
+
+def read_tesseract(image):
+    from PIL import Image
+
+    executable = shutil.which('tesseract')
+    if not executable:
+        raise RuntimeError('English OCR requires Tesseract. On macOS, run: brew install tesseract')
+    with Image.open(image) as screenshot:
+        width, height = screenshot.size
+        top = int(height * 0.80)
+        toolbar = image.with_name('toolbar.png')
+        screenshot.crop((0, top, width, height)).save(toolbar)
+    result = subprocess.run([executable, str(toolbar), 'stdout', '-l', 'eng', '--psm', '11', 'tsv'],
+                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=25)
+    if result.returncode:
+        raise RuntimeError('English OCR could not read editor toolbar. No fallback tap made.')
+    try:
+        words = [{'text': row['text'].strip(), 'left': int(row['left']),
+                  'top': int(row['top']) + top, 'width': int(row['width']), 'height': int(row['height'])}
+                 for row in csv.DictReader(io.StringIO(result.stdout), delimiter='\t')
+                 if row['level'] == '5' and row['text'].strip()]
+        return {'width': width, 'height': height, 'words': words}
+    except (ValueError, KeyError, TypeError) as error:
+        raise RuntimeError('Invalid OCR result. No fallback tap made.') from error

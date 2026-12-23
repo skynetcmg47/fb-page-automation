@@ -174,7 +174,7 @@ class CleanerCommandTests(unittest.TestCase):
         self.assertEqual(douyin.cleaner_command(), [str(Path(douyin.sys.executable))])
 
     def test_prefers_repo_venv(self):
-        interpreter = self.root / '.venv' / 'Scripts' / 'python.exe'
+        interpreter = self.root / '.venv' / ('Scripts/python.exe' if douyin.os.name == 'nt' else 'bin/python')
         interpreter.parent.mkdir(parents=True)
         interpreter.write_bytes(b'')
         self.assertEqual(douyin.cleaner_command(), [str(interpreter)])

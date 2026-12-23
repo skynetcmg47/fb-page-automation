@@ -122,13 +122,18 @@ class Tools:
             "exit_code": result.returncode, "errors": errors[-8000:],
         }
 
-    def clean_command(self, source: Path, output: Path, indexes: list[int] | None = None) -> list[str]:
+    def clean_command(self, source: Path, output: Path, indexes: list[int] | None = None,
+                      audio_source: Path | None = None, stream_mapping: list[tuple[int, int]] | None = None) -> list[str]:
         mapping = ["-map", "0"] if indexes is None else [
             argument for index in indexes for argument in ("-map", f"0:{index}")
         ]
+        if stream_mapping is not None:
+            mapping = [argument for input_index, stream_index in stream_mapping
+                       for argument in ('-map', f'{input_index}:{stream_index}')]
+        extra_input = ['-i', str(audio_source)] if audio_source is not None else []
         return [
             self.ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-n",
-            "-copyts", "-i", str(source), *mapping, "-c", "copy",
+            "-copyts", "-i", str(source), *extra_input, *mapping, "-c", "copy",
             "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1",
             "-metadata", "encoder=", "-metadata:s", "encoder=",
             "-metadata:s", "handler_name=", "-metadata:s", "language=und",

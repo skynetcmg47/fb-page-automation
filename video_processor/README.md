@@ -1,9 +1,13 @@
 # MP4 Metadata Cleaner
 
+macOS: run `./setup-macos.command` from the repo root, then open
+`Open Video Cleaner.command`. CLI: `.venv/bin/python -m video_processor --help`.
+The same verification and non-overwrite guarantees apply on both platforms.
+
 Bundled Android Tools module. Run commands below from the Android Tools repo
 root, not this package directory. No separate `video-processor` checkout is needed.
 
-Windows-compatible Python 3.11 CLI for removing identifying MP4 tags and
+Windows/macOS-compatible Python 3.11+ CLI for removing identifying MP4 tags and
 positively matched H.264 encoder user-data SEI. No cropping, filters, video/audio
 re-encoding, or visual edits. Originals are never overwritten.
 
@@ -15,9 +19,9 @@ forensic anonymity or removal of every possible hidden identifier.
 
 ## Dependencies
 
-- Python 3.11 or newer. Tested on Windows with Python 3.11.9.
+- Python 3.11 or newer. Tested on Windows with Python 3.11.9 and macOS with Python 3.13.
 - Local FFmpeg and FFprobe with MP4 demuxing/muxing and decoders for input codecs.
-  Tested with FFmpeg 8.1.1. No encoder is needed for cleaning. Synthetic integration
+  Tested with FFmpeg 8.1.1 and 9.1. No encoder is needed for cleaning. Synthetic integration
   tests use `libx264`, AAC, and `lavfi`.
 - PyAV 16.0.1 for H.264 SEI inspection and selective packet remuxing. Python 3.11
   Windows x64 wheel is available. PyAV uses its bundled FFmpeg libraries, while
@@ -43,7 +47,10 @@ python -m video_processor --help
 For tags-only use, Python plus local FFmpeg/FFprobe suffice. Installation without
 the SEI extra is `python -m pip install -e .`.
 
-## Desktop UI (Windows)
+## Desktop UI
+
+On macOS, use **`Open Video Cleaner.command`** after running `setup-macos.command`.
+The launcher uses `.venv/bin/python`; Finder opens output folders. On Windows:
 
 Double-click **`Open Video Cleaner.cmd`** in repo root. No command prompt steps
 needed after dependency installation. Launcher prefers repo `.venv`, then Python

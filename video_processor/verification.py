@@ -89,6 +89,12 @@ def compare_packets(expected: dict, actual: dict, before: dict, after: dict, ind
             if wanted.get("data_hash") != found.get("data_hash"):
                 failures.append(f"Stream {source_index}, packet {ordinal}: unexpected encoded payload change.")
                 break
+            if source_streams[source_index]['codec_type'] == 'audio':
+                trim = lambda packet: [item for item in packet.get('side_data_list', [])
+                                       if item.get('side_data_type') == 'Skip Samples']
+                if trim(wanted) != trim(found):
+                    failures.append(f'Stream {source_index}, packet {ordinal}: audio sample trimming changed.')
+                    break
             for field in ("pts_time", "dts_time", "duration_time"):
                 if (field in wanted) != (field in found):
                     failures.append(f"Stream {source_index}, packet {ordinal}: {field} availability changed.")

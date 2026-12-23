@@ -1,12 +1,12 @@
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import uuid
 
 import douyin_pages
+from video_processor.desktop import open_directory
 from douyin_queue import MAX_COMMAND_BYTES, can_continue_job, load_session, parse_sources, source_identity
 from reel_tab import ReelTab
 from reels import validate_caption, validate_comment, validate_pages
@@ -495,6 +495,6 @@ class DouyinTab(ReelTab):
         directory = Path(self.job_directory.get())
         if self.job_directory.get() and directory.is_dir():
             try:
-                os.startfile(str(directory))
+                open_directory(directory)
             except OSError as error:
                 messagebox.showerror('Cannot Open Job Folder', str(error), parent=self.root)

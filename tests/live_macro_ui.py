@@ -11,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from android_tools import AndroidToolsApp
+from start_proxy import find_adb, hidden_process_options
 
 
 def main():
@@ -20,14 +21,14 @@ def main():
     directory = Path(__file__).resolve().parent.parent
     folder = Path(tempfile.mkdtemp(prefix='android-macro-ui-live-'))
     library = folder / 'macros'
-    adb = directory / 'tools/scrcpy/adb.exe'
+    adb = Path(find_adb())
     application = 'local.androidtools.macroverify'
     results = []
 
     def shell(*values):
         return subprocess.run([str(adb), '-s', arguments.serial, 'shell', *values], check=True,
                               capture_output=True, text=True, encoding='utf-8', timeout=30,
-                              creationflags=subprocess.CREATE_NO_WINDOW).stdout
+                              **hidden_process_options()).stdout
 
     original = {key: shell('settings', 'get', 'secure', key).strip() for key in
                 ['default_input_method', 'enabled_input_methods', 'selected_input_method_subtype']}
@@ -38,16 +39,17 @@ import path from 'node:path';
 const adb=new PhoneAdb({executable:process.argv[1],serial:process.argv[2],assets:path.resolve('tools/macros'),marker:{helpers:[]},persist:async()=>{}});
 await adb.shell(['am','start','-W','-n','local.androidtools.macroverify/.VerifyActivity']);
 const device=await adb.context();
+const model=(await adb.shell(['getprop','ro.product.model'])).trim();
 const store=new MacroStore(process.argv[3]);await store.init();
 const macros=[];
 for(const [name,x,y,durationMs] of [['UI tap',150,258,70],['UI long hold',900,380,8000]]){
-macros.push(await store.save({version:1,complete:true,recordedAt:new Date().toISOString(),device,gestures:[{startMs:0,durationMs,points:[{x,y,atMs:0},{x,y,atMs:durationMs}]}]},name,'SM-G955N'));
+macros.push(await store.save({version:1,complete:true,recordedAt:new Date().toISOString(),device,gestures:[{startMs:0,durationMs,points:[{x,y,atMs:0},{x,y,atMs:durationMs}]}]},name,model));
 }
 console.log(JSON.stringify(macros));
 '''
     completed = subprocess.run(['node', '--input-type=module', '-e', seed, str(adb), arguments.serial, str(library)],
                                cwd=directory, check=True, capture_output=True, text=True, timeout=30,
-                               creationflags=subprocess.CREATE_NO_WINDOW)
+                               **hidden_process_options())
     entries = json.loads(completed.stdout)
     engine = folder / 'macro_engine'
     engine.mkdir()

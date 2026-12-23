@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { mkdtemp, rm, readFile, writeFile, open } from 'node:fs/promises';
 import { MacroManager } from '../manager.js';
 import { MacroStore, MAX_BYTES, readJson, validName } from '../storage.js';
@@ -98,7 +99,7 @@ async function fixture(testContext, options = {}) {
     status.finishReplay = resolve;
     signal.addEventListener('abort', () => reject(new Error('Stopped')), { once: true });
   });
-  const manager = new MacroManager({ root, assets: path.resolve('tools/macros'), emit: event => events.push(event), makeAdb, record, replay });
+  const manager = new MacroManager({ root, assets: fileURLToPath(new URL('../../tools/macros/', import.meta.url)), emit: event => events.push(event), makeAdb, record, replay });
   await manager.init();
   testContext.after(async () => { manager.interrupt(); await manager.session?.task; await manager.store.unlock(); });
   return { manager, root, events, calls, settings, status, makeAdb, record, replay };

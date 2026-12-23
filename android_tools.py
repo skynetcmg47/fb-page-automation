@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -71,21 +72,27 @@ def install_local_app(adb, serial, app_id):
 def launch_scrcpy(adb, device):
     required = ('scrcpy.exe', 'scrcpy-server', 'SDL2.dll', 'avcodec-61.dll',
                 'avformat-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'libusb-1.0.dll')
-    missing = [name for name in required if not (SCRCPY_DIRECTORY / name).is_file()]
+    missing = [name for name in required if not (SCRCPY_DIRECTORY / name).is_file()] if os.name == 'nt' else []
     if missing:
         raise RuntimeError(f'Incomplete scrcpy bundle at {SCRCPY_DIRECTORY}. Missing: {", ".join(missing)}. '
                            'Restore the complete portable scrcpy folder.')
     if not adb or not Path(adb).is_file():
         raise RuntimeError('ADB executable not found. Refresh the device list before opening scrcpy.')
     log_directory = SCRCPY_DIRECTORY / 'logs'
-    log_directory.mkdir(exist_ok=True)
+    log_directory.mkdir(parents=True, exist_ok=True)
     log_path = log_directory / f'scrcpy-{uuid.uuid4().hex}.log'
     title = f'scrcpy - {device["model"]} ({device["serial"]})'
-    environment = dict(os.environ, ADB=str(Path(adb).resolve()),
-                       SCRCPY_SERVER_PATH=str(SCRCPY_DIRECTORY / 'scrcpy-server'))
+    environment = dict(os.environ, ADB=str(Path(adb).resolve()))
+    if os.name == 'nt':
+        executable = str(SCRCPY_DIRECTORY / 'scrcpy.exe')
+        environment['SCRCPY_SERVER_PATH'] = str(SCRCPY_DIRECTORY / 'scrcpy-server')
+    else:
+        executable = shutil.which('scrcpy')
+        if not executable:
+            raise RuntimeError('scrcpy not found. On macOS, run: brew install scrcpy')
     with log_path.open('xb') as output:
         process = subprocess.Popen(
-            [str(SCRCPY_DIRECTORY / 'scrcpy.exe'), '--serial', device['serial'], '--window-title', title],
+            [executable, '--serial', device['serial'], '--window-title', title],
             cwd=str(SCRCPY_DIRECTORY), env=environment, stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.STDOUT, close_fds=True, **proxy.hidden_process_options())
     return process, log_path

@@ -153,7 +153,8 @@ class PillowDependencyTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {'PIL': None}):
             with self.assertRaisesRegex(RuntimeError, 'requires Pillow') as raised:
                 random_media.require_pillow()
-        self.assertIn(f'& "{sys.executable}" -m pip install Pillow', str(raised.exception))
+        prefix = '& ' if random_media.os.name == 'nt' else ''
+        self.assertIn(f'{prefix}"{sys.executable}" -m pip install Pillow', str(raised.exception))
 
 class PrepareImageTests(unittest.TestCase):
     def setUp(self):

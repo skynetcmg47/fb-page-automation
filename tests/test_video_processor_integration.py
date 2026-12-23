@@ -89,6 +89,10 @@ class IntegrationTests(unittest.TestCase):
                 ]))
             self.assertEqual(hashes[0], hashes[1])
             self.assertEqual(self.tools.packets(self.source)[1], self.tools.packets(destination)[1])
+            audio = [run([self.tools.ffmpeg, '-v', 'error', '-i', str(path),
+                          '-map', '0:a', '-f', 'hash', '-hash', 'sha256', '-'])
+                     for path in (self.source, destination)]
+            self.assertEqual(audio[0], audio[1])
 
     def test_unknown_and_other_sei_survive(self):
         try:

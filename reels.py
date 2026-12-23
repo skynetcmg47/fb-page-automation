@@ -219,7 +219,7 @@ class ReelPhone(Phone):
             pass
         if self.activity() != EDITOR_ACTIVITY:
             raise RuntimeError('Expected Reel editor is not foreground. No fallback tap made.')
-        self.emit('log', message='Reading animated editor toolbar with Windows English OCR; Next only.')
+        self.emit('log', message='Reading animated editor toolbar with English OCR; Next only.')
         position_x, position_y = read_preview(self.adb, self.serial)
         if self.activity() != EDITOR_ACTIVITY:
             raise RuntimeError('Editor activity changed during OCR. No fallback tap made.')

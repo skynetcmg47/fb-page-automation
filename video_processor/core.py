@@ -91,6 +91,9 @@ def clean_file(source: Path, destination: Path, tools: Tools, metadata_only: boo
                overwrite: bool, dry_run: bool) -> dict:
     before = tools.probe(source)
     indexes, chapter_streams = selected_streams(before, metadata_only)
+    streams = {stream['index']: stream for stream in before['streams']}
+    stream_mapping = [(1, index) if streams[index]['codec_type'] == 'audio' else (0, output_index)
+                      for output_index, index in enumerate(indexes)]
     if not metadata_only:
         require_av()
     sei = safe_inventory(source)
@@ -113,6 +116,8 @@ def clean_file(source: Path, destination: Path, tools: Tools, metadata_only: boo
         report["ffmpeg_arguments"] = tools.clean_command(
             source if metadata_only else destination.parent / "<temporary>" / "sei.mp4",
             destination.parent / "<temporary>" / "verified.mp4", indexes if metadata_only else None,
+            audio_source=None if metadata_only else source,
+            stream_mapping=None if metadata_only else stream_mapping,
         )
         report["verification"] = {"checked": False, "reason": "Dry run; no output written."}
         return report
@@ -135,7 +140,7 @@ def clean_file(source: Path, destination: Path, tools: Tools, metadata_only: boo
             removed = []
         else:
             removed = remux_selective(source, remuxed, indexes)
-            command = tools.clean_command(remuxed, temporary)
+            command = tools.clean_command(remuxed, temporary, audio_source=source, stream_mapping=stream_mapping)
         run(command)
         verification = verify_file(temporary, tools, metadata_only)
         after = tools.probe(temporary)

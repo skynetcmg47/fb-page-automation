@@ -2,6 +2,45 @@
 
 ## Simple desktop UI
 
+### macOS
+
+Run `./setup-macos.command` once (Homebrew required), then double-click
+`android-tools.command`. This creates a Python 3.13 environment with Tcl/Tk,
+Pillow, PyAV, and macOS Keychain support; installs FFmpeg, scrcpy, and Tesseract;
+and uses your Android SDK's ADB or downloads Google's macOS platform-tools.
+Node.js 22.12+ is required for macros. Existing nvm installations are supported,
+including when launching from Finder. USB debugging must be enabled and authorized.
+
+Android may ask for a Play Protect security scan when installing a helper/APK.
+Complete that prompt on the phone; do not disable Play Protect. If installation
+times out on the Mac, wait for the phone's pending installation to finish before
+starting recording or replay, since a late update can restart the keyboard.
+
+Open the standalone cleaner with `Open Video Cleaner.command`. Launchers work
+from other working directories and paths containing spaces. CLI commands use
+`.venv/bin/python`, for example `.venv/bin/python copy_media.py --help`.
+
+Proxy credentials use macOS Keychain, not plaintext files. Windows DPAPI credentials
+cannot be reused on Mac: enter them again with **Change Credentials**. Windows
+launchers and credential storage are unchanged. Review-image safety checks use
+Pillow; animated Reel previews use English Tesseract OCR with the same strict
+toolbar-layout checks. Ambiguous or unsupported screens still abort without tapping.
+
+Local app APKs are not tracked. Copy your authorized APKs/split bundles into
+`tools/apps/` as described in **Install apps**; installing tools does not download
+Facebook/Gmail APKs or copy your Windows media and saved macros.
+
+Validation: `.venv/bin/python -m unittest discover -s tests -v` and
+`npm --prefix macro_engine test`. Device acceptance requires an explicit serial;
+use only the dedicated offline verifier, not a live publishing workflow.
+Mac device smoke tests: `.venv/bin/python tests/live_macos.py --serial SERIAL`.
+This imports generated media into unique test albums and deletes only its own
+test files, verifies mirroring and Keychain, and checks a temporary USB relay.
+It does not publish, comment, or alter production proxy/VPN settings.
+See `MACOS_TEST_REPORT.md` for verified coverage and remaining production checks.
+
+### Windows
+
 **Double-click `android-tools.cmd`.** One plain Windows window covers proxy
 setup, photo/video imports, local APK installation, macros, and scrcpy screen mirroring/control. Python 3.9+
 with Tcl/Tk is required. Random photo downloads additionally require Pillow;
@@ -410,18 +449,43 @@ are in `macro_engine/README.md`.
 
 ### Install apps
 
-Facebook 590.1.0.55.111 is predownloaded from APKPure as an ARM64 split set
-for Android 11 or newer. **Install Facebook** uses these files directly;
-no separate `facebook.apk` is needed:
+Local downloads obtained on December 23, 2026 are available in this checkout:
+
+| App | Version | Android minimum | ARM build | Local installer input |
+| --- | --- | --- | --- | --- |
+| Facebook | 591.1.0.61.56 | 8.0 (API 26) | armeabi-v7a | `tools/apps/facebook.apk` |
+| Facebook Lite | 543.0.0.6.108 | 8.0 (API 26) | arm64-v8a | `tools/apps/facebook-lite.apk` |
+| Gmail | 2026.12.07.1044564123.Release | 7.0 (API 24) | arm64-v8a | `tools/apps/gmail/` |
+| Meta Business Suite | 583.0.0.66.102 | 7.0 (API 24) | armeabi-v7a | `tools/apps/meta-business-suite.apk` |
+
+Gmail is extracted as a complete split set, including its ABI, density, and
+language splits. **Install Gmail** uses the extracted files, not the archive:
 
 ```text
-tools/apps/facebook/base.apk
-tools/apps/facebook/config.xxhdpi.apk
+tools/apps/gmail/base.apk
+tools/apps/gmail/config.arm64_v8a.apk
+tools/apps/gmail/config.xxhdpi.apk
+tools/apps/gmail/config.*.apk
 ```
 
-Both APK signatures were checked and match the bundled Facebook Lite signer.
-The original archive is kept at `tools/apps/facebook.xapk`; provenance,
-SHA-256 hashes, and verification details are in `tools/apps/downloads.json`.
+Downloads came from APKPure. Every APK passed signature verification, with
+trust anchored in official Facebook or Google assetlinks signing identities.
+Rotated keys were checked through Android SDK-verified certificate lineages;
+Gmail's newer key is not listed directly in Google's assetlinks file.
+Meta Business Suite matches the official Facebook signing keys;
+the assetlinks reference is Facebook, not a package-specific Business Suite
+entry. ZIP integrity, package IDs, and split version consistency were checked.
+Source URLs, SHA-256 hashes, and per-APK verification output are recorded in
+`tools/apps/downloads.json`; official certificate references are retained in
+`tools/apps/publisher-assetlinks/`. Gmail's original archive is retained as
+`tools/apps/gmail.xapk`.
+
+The phone was disconnected during these downloads. These builds have not been
+installed or runtime-tested on it. Confirm its actual SDK and supported ABIs
+before installation: Facebook and Business Suite need 32-bit ARM support;
+Lite and Gmail need 64-bit ARM support. An ARM64 device is not necessarily
+32-bit-compatible. These files remain ignored by Git and must be copied
+separately to another checkout.
 
 Place your predownloaded, trusted standalone APKs at these fixed paths relative
 to this project folder (rename the files as shown):
@@ -434,7 +498,7 @@ tools/apps/meta-business-suite.apk
 ```
 
 For a split APK release, use a matching folder instead of the standalone file.
-The predownloaded Meta Business Suite ARM64 set uses:
+For example, a Meta Business Suite ARM64 split set would use:
 
 ```text
 tools/apps/meta-business-suite/base.apk

@@ -46,11 +46,14 @@ async function apk(name, directory, files, resources) {
   return output;
 }
 
-const keyboard = path.join(source, 'keyboard');
-await copyFile(await apk('keyboard', keyboard, ['RecorderKeyboard.java', 'BridgeProvider.java'].map(name => path.join(keyboard, 'src/local/androidtools/recorder', name)), true), path.join(assets, 'recorder-keyboard.apk'));
-const framework = await compile('framework', [path.join(source, 'framework/TouchReplay.java')]);
-run(java('jar'), ['cf', path.join(assets, 'touch-framework.jar'), '-C', framework.dex, 'classes.dex']);
-if (process.argv.includes('--verifier')) {
+const verifierOnly = process.argv.includes('--verifier-only');
+if (!verifierOnly) {
+  const keyboard = path.join(source, 'keyboard');
+  await copyFile(await apk('keyboard', keyboard, ['RecorderKeyboard.java', 'BridgeProvider.java'].map(name => path.join(keyboard, 'src/local/androidtools/recorder', name)), true), path.join(assets, 'recorder-keyboard.apk'));
+  const framework = await compile('framework', [path.join(source, 'framework/TouchReplay.java')]);
+  run(java('jar'), ['cf', path.join(assets, 'touch-framework.jar'), '-C', framework.dex, 'classes.dex']);
+}
+if (verifierOnly || process.argv.includes('--verifier')) {
   const verifier = path.resolve(source, '../tests/android/macroverify');
   console.log(`Verifier: ${await apk('verifier', verifier, [path.join(verifier, 'VerifyActivity.java')], false)}`);
 }
@@ -64,14 +67,16 @@ if (process.argv.includes('--fixture')) {
     run(process.env.ZIG, ['cc', '-target', target, '-static', '-Os', '-s', '-Wall', '-Wextra', '-Werror', fixture, '-o', path.join(directory, 'touch-fixture')]);
   }
 }
-const manifestFile = path.resolve(source, '../assets.json');
-const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
-manifest.source = 'upstream touch binaries; macro_engine/native keyboard and framework';
-manifest.builtAt = new Date().toISOString();
-for (const name of ['recorder-keyboard.apk', 'touch-framework.jar']) {
-  const entry = { path: name, sha256: createHash('sha256').update(await readFile(path.join(assets, name))).digest('hex') };
-  const index = manifest.files.findIndex(file => file.path === name);
-  if (index < 0) manifest.files.push(entry); else manifest.files[index] = entry;
+if (!verifierOnly) {
+  const manifestFile = path.resolve(source, '../assets.json');
+  const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
+  manifest.source = 'upstream touch binaries; macro_engine/native keyboard and framework';
+  manifest.builtAt = new Date().toISOString();
+  for (const name of ['recorder-keyboard.apk', 'touch-framework.jar']) {
+    const entry = { path: name, sha256: createHash('sha256').update(await readFile(path.join(assets, name))).digest('hex') };
+    const index = manifest.files.findIndex(file => file.path === name);
+    if (index < 0) manifest.files.push(entry); else manifest.files[index] = entry;
+  }
+  await writeFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
 }
-await writeFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
-console.log('Built standalone Android Tools helpers. Phone not changed.');
+console.log(verifierOnly ? 'Built offline verifier. Phone not changed.' : 'Built standalone Android Tools helpers. Phone not changed.');

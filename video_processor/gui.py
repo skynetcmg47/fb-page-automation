@@ -8,6 +8,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .core import input_path, output_path
+from .desktop import open_directory
 from .gui_support import (
     CleanJob, SettingsStore, execute_job, existing_folder,
     generated_filename, validate_filename,
@@ -315,7 +316,7 @@ class CleanerApp:
     def open_folder(self):
         if self.last_output is not None and not self.busy:
             try:
-                os.startfile(str(self.last_output.parent))
+                open_directory(self.last_output.parent)
             except OSError as error:
                 messagebox.showerror("Cannot open output folder", str(error), parent=self.root)
 

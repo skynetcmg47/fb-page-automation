@@ -1,6 +1,7 @@
 from contextlib import ExitStack
 from http.client import HTTPException
 from pathlib import Path
+import os
 import random
 import sys
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -31,8 +32,9 @@ def require_pillow():
     try:
         from PIL import Image, ImageEnhance, ImageOps
     except ImportError as error:
-        raise RuntimeError('Random photo editing requires Pillow. Run in PowerShell: '
-                           f'& "{sys.executable}" -m pip install Pillow') from error
+        prefix = '& ' if os.name == 'nt' else ''
+        raise RuntimeError('Random photo editing requires Pillow. Install it with '
+                           f'{prefix}"{sys.executable}" -m pip install Pillow') from error
     return Image, ImageEnhance, ImageOps
 
 def prepare_image(path):

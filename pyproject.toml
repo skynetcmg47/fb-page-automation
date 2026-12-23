@@ -11,6 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 sei = ["av==16.0.1"]
+desktop = ["av==16.0.1", "Pillow>=11", "keyring>=25; sys_platform == 'darwin'"]
 
 [project.scripts]
 video-processor = "video_processor.cli:main"

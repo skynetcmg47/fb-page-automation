@@ -77,8 +77,6 @@ def review_indicator(window, label):
 
 
 def verify_review_image(adb, serial, rectangles):
-    if os.name != 'nt':
-        raise RuntimeError('Post review verification requires Windows image support.')
     powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
     with tempfile.TemporaryDirectory(prefix='android-post-review-') as directory:
         image = Path(directory) / 'review.png'
@@ -88,6 +86,9 @@ def verify_review_image(adb, serial, rectangles):
                                         **hidden_process_options())
         if screenshot.returncode or not 32 < image.stat().st_size < 20 * 1024 * 1024:
             raise RuntimeError('Cannot capture Post review safely.')
+        if os.name != 'nt':
+            verify_review_pixels(image, rectangles)
+            return
         result = subprocess.run([str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
                                  '-ExecutionPolicy', 'Bypass', '-File', str(Path(__file__).with_name('post_review.ps1')),
                                  '-ImagePath', str(image), '-RectanglesJson', json.dumps(rectangles)],
@@ -96,6 +97,38 @@ def verify_review_image(adb, serial, rectangles):
         if result.returncode or result.stdout.strip() != 'verified':
             raise RuntimeError('Cannot verify Publish now selected and Boost post disabled. '
                                'Disable boosting manually and use supported light-theme review screen.')
+
+
+def verify_review_pixels(image, rectangles):
+    from PIL import Image
+
+    failure = ('Cannot verify Publish now selected and Boost post disabled. '
+               'Disable boosting manually and use supported light-theme review screen.')
+    if len(rectangles) != 4:
+        raise RuntimeError(failure)
+    with Image.open(image) as screenshot:
+        screenshot = screenshot.convert('RGB')
+        for index, rectangle in enumerate(rectangles):
+            if len(rectangle) != 4 or any(type(value) is not int for value in rectangle):
+                raise RuntimeError(failure)
+            left, top, right, bottom = rectangle
+            width, height = right - left, bottom - top
+            if (left < 0 or top < 0 or right > screenshot.width or bottom > screenshot.height
+                    or not 24 <= width <= 180 or abs(width - height) > 3):
+                raise RuntimeError(failure)
+            pixels = screenshot.load()
+            center = [pixels[position_x, position_y]
+                      for position_x in range(int(left + width * 0.3), int(left + width * 0.7))
+                      for position_y in range(int(top + height * 0.3), int(top + height * 0.7))]
+            white = sum(red >= 245 and green >= 245 and blue >= 245 for red, green, blue in center)
+            blue = sum(red < 70 and 80 <= green <= 180 and blue >= 120 and blue > green
+                       for red, green, blue in center)
+            gray = sum(150 <= red <= 230 and abs(red - green) <= 25 and abs(green - blue) <= 25
+                       for red, green, blue in (pixels[position_x, position_y]
+                       for position_x in range(left, right) for position_y in range(top, bottom)))
+            if (gray < width * height * 0.03 or (index == 0 and blue < len(center) * 0.95)
+                    or (index != 0 and white < len(center) * 0.99)):
+                raise RuntimeError(failure)
 
 
 class PostPhone(ReelPhone):

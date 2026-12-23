@@ -144,7 +144,7 @@ def main(argv=None):
         description='Pick photos/videos and copy them into a connected Android photo library.',
     )
     parser.add_argument('files', nargs='*', help='Files to copy; opens a multi-select picker if omitted.')
-    parser.add_argument('--adb', metavar='PATH', help='Path to adb.exe.')
+    parser.add_argument('--adb', metavar='PATH', help='Path to the ADB executable.')
     parser.add_argument('--serial', help='ADB device serial; prompts when multiple devices are connected.')
     parser.add_argument('--wait', type=positive_seconds, default=120, metavar='SECONDS',
                         help='Device connection wait (default: 120).')

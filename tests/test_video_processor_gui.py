@@ -15,7 +15,7 @@ class GuiTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="video cleaner UI ")
         self.addCleanup(self.folder.cleanup)
-        self.path = Path(self.folder.name)
+        self.path = Path(self.folder.name).resolve()
         self.source = self.path / "source with spaces.mp4"
         self.source.write_bytes(b"source")
         try:

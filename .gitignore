@@ -1,4 +1,5 @@
 /.proxy-credentials.dat
+/.proxy-credentials.macos
 /.shortlink-credentials.json
 /relay.pid
 /relay.log

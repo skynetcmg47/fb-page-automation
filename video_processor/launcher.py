@@ -1,11 +1,12 @@
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Start Windows MP4 Cleaner UI.")
+    parser = argparse.ArgumentParser(description="Start MP4 Cleaner UI.")
     parser.add_argument("--check", action="store_true", help="Validate startup without opening a window.")
     options = parser.parse_args()
     try:
@@ -15,7 +16,7 @@ def main() -> int:
         from . import gui
 
         tkinter.Tcl().eval("info patchlevel")
-        windowed = Path(sys.executable).with_name("pythonw.exe")
+        windowed = Path(sys.executable).with_name("pythonw.exe") if os.name == 'nt' else Path(sys.executable)
         if not windowed.is_file():
             raise RuntimeError(f"Matching Windows windowed interpreter not found: {windowed}")
         arguments = [str(windowed), "-m", gui.__name__]
@@ -24,7 +25,7 @@ def main() -> int:
             print(f"Startup check passed. GUI interpreter: {windowed}")
         else:
             subprocess.Popen(arguments, cwd=Path(__file__).resolve().parent.parent,
-                             creationflags=subprocess.CREATE_NO_WINDOW)
+                             **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
         return 0
     except Exception as error:
         print(f"Cannot start MP4 Cleaner: {error}", file=sys.stderr)

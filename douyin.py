@@ -220,7 +220,7 @@ def download_video(source, destination, emit, stopped):
 def cleaner_command():
     if not (CLEANER_ROOT / 'video_processor' / '__main__.py').is_file():
         raise RuntimeError(f'Video cleaner missing: {CLEANER_ROOT}')
-    environment_python = CLEANER_ROOT / '.venv' / 'Scripts' / 'python.exe'
+    environment_python = CLEANER_ROOT / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
     return [str(environment_python if environment_python.is_file() else Path(sys.executable))]
 
 

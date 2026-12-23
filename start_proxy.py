@@ -25,7 +25,7 @@ import xml.etree.ElementTree as ElementTree
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
-CREDENTIALS = ROOT / '.proxy-credentials.dat'
+CREDENTIALS = ROOT / ('.proxy-credentials.macos' if sys.platform == 'darwin' else '.proxy-credentials.dat')
 PACKAGE = 'io.nekohasekai.sfa'
 
 def hidden_process_options():
@@ -44,10 +44,15 @@ def find_adb(explicit=None):
         if not Path(explicit).is_file():
             raise RuntimeError(f'ADB does not exist: {explicit}')
         return explicit
-    candidates = [shutil.which('adb'), ROOT / 'tools/platform-tools/adb.exe', ROOT / 'tools/scrcpy/adb.exe',
-                  Path.home() / 'AppData/Local/Android/Sdk/platform-tools/adb.exe']
+    executable = 'adb.exe' if os.name == 'nt' else 'adb'
+    candidates = [shutil.which('adb'), ROOT / 'tools/platform-tools' / executable,
+                  Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or
+                                      str(Path.home() / 'Library/Android/sdk')) / 'platform-tools' / executable,
+                  ROOT / 'tools/scrcpy' / executable]
+    if os.name == 'nt':
+        candidates.append(Path.home() / 'AppData/Local/Android/Sdk/platform-tools/adb.exe')
     downloads = Path.home() / 'Downloads'
-    candidates.extend(path for pattern in ('scrcpy*/adb.exe', 'scrcpy*/scrcpy*/adb.exe')
+    candidates.extend(path for pattern in (f'scrcpy*/{executable}', f'scrcpy*/scrcpy*/{executable}')
                       for path in downloads.glob(pattern))
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
@@ -57,7 +62,10 @@ def find_adb(explicit=None):
     tools.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=tools) as temporary:
         archive = Path(temporary) / 'platform-tools.zip'
-        with urllib.request.urlopen('https://dl.google.com/android/repository/platform-tools-latest-windows.zip',
+        platform = {'win32': 'windows', 'darwin': 'darwin', 'linux': 'linux'}.get(sys.platform)
+        if platform is None:
+            raise RuntimeError(f'Unsupported platform: {sys.platform}. Install ADB and add it to PATH.')
+        with urllib.request.urlopen(f'https://dl.google.com/android/repository/platform-tools-latest-{platform}.zip',
                                     timeout=120) as response, archive.open('wb') as output:
             shutil.copyfileobj(response, output)
         with zipfile.ZipFile(archive) as bundle:
@@ -66,9 +74,11 @@ def find_adb(explicit=None):
                 if not destination.is_relative_to((tools / 'platform-tools').resolve()):
                     raise RuntimeError('Unexpected path in platform-tools archive.')
             bundle.extractall(tools)
-    adb = tools / 'platform-tools/adb.exe'
+    adb = tools / 'platform-tools' / executable
     if not adb.is_file():
-        raise RuntimeError('Downloaded platform-tools did not contain adb.exe.')
+        raise RuntimeError(f'Downloaded platform-tools did not contain {executable}.')
+    if os.name != 'nt':
+        adb.chmod(adb.stat().st_mode | 0o111)
     return str(adb)
 
 def select_device(adb, requested=None, timeout=120):
@@ -401,12 +411,38 @@ def protect(data, decrypt=False):
         free(ctypes.cast(destination.data, ctypes.c_void_p))
 
 
+def macos_keychain():
+    try:
+        from keyring.backends.macOS import Keyring
+    except ImportError:
+        raise RuntimeError('macOS Keychain support missing. Run setup-macos.command first.') from None
+    return Keyring()
+
 def save_config(config):
+    if sys.platform == 'darwin':
+        try:
+            macos_keychain().set_password('fb-page-automation.proxy', getpass.getuser(), json.dumps(config))
+        except Exception:
+            raise RuntimeError('Cannot save proxy credentials in macOS Keychain. Unlock your login Keychain '
+                               'and retry. No plaintext fallback is used.') from None
+        CREDENTIALS.write_text('macOS Keychain\n', encoding='utf-8')
+        CREDENTIALS.chmod(0o600)
+        return
     CREDENTIALS.write_bytes(protect(json.dumps(config).encode()))
 
 def load_config():
     try:
-        config = json.loads(protect(CREDENTIALS.read_bytes(), decrypt=True))
+        if sys.platform == 'darwin':
+            try:
+                saved = macos_keychain().get_password('fb-page-automation.proxy', getpass.getuser())
+            except Exception:
+                raise RuntimeError('Cannot read saved proxy credentials from macOS Keychain. '
+                                   'Unlock your login Keychain, then retry or use Change Credentials.') from None
+            if saved is None:
+                raise ValueError('Saved Keychain item missing')
+            config = json.loads(saved)
+        else:
+            config = json.loads(protect(CREDENTIALS.read_bytes(), decrypt=True))
         if (not isinstance(config, dict) or not isinstance(config.get('host'), str)
                 or not isinstance(config.get('port'), int)
                 or not 1 <= config['port'] <= 65535
@@ -415,7 +451,7 @@ def load_config():
         return config
     except (OSError, ValueError, TypeError):
         raise RuntimeError('Cannot read saved proxy credentials. Use Change Credentials in the UI '
-                           'or run set-android-proxy.cmd --update-credentials to replace them.') from None
+                           'or run python start_proxy.py --update-credentials to replace them.') from None
 
 
 def parse_proxy(value):
@@ -471,11 +507,18 @@ def stop_owned_relay(status):
         raise RuntimeError('Invalid relay PID. Refusing to stop it.')
     pidfile = ROOT / 'relay.pid'
     command = [sys.executable, '-u', str(ROOT / 'proxy-relay.py'), '--log', str(ROOT / 'relay.log')]
-    result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-                             f'(Get-CimInstance Win32_Process -Filter "ProcessId = {pid}").CommandLine'],
+    inspection = (['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                   f'(Get-CimInstance Win32_Process -Filter "ProcessId = {pid}").CommandLine']
+                  if os.name == 'nt' else ['ps', '-ww', '-p', str(pid), '-o', 'command='])
+    expected = {subprocess.list2cmdline(command).casefold()} if os.name == 'nt' else {' '.join(command)}
+    if sys.platform == 'darwin':
+        framework = Path(sys.base_prefix) / 'Resources/Python.app/Contents/MacOS/Python'
+        if framework.is_file():
+            expected.add(' '.join([str(framework.resolve()), *command[1:]]))
+    result = subprocess.run(inspection,
                             capture_output=True, text=True, timeout=20, **hidden_process_options())
     if (not pidfile.is_file() or pidfile.read_text().strip() != str(pid) or result.returncode
-            or result.stdout.strip().casefold() != subprocess.list2cmdline(command).casefold()):
+            or (result.stdout.strip().casefold() if os.name == 'nt' else result.stdout.strip()) not in expected):
         raise RuntimeError('Port 18080 belongs to a different relay. Refusing to stop an unrecognized process.')
     print('Restarting this launcher\'s relay with updated credentials...', flush=True)
     os.kill(pid, signal.SIGTERM)
@@ -539,7 +582,7 @@ def run_setup(adb, serial, credential_provider=None, update_credentials=False):
             probe.bind(('127.0.0.1', 18080))
         process = subprocess.Popen([sys.executable, '-u', str(ROOT / 'proxy-relay.py'), '--log', str(ROOT / 'relay.log')],
                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   creationflags=subprocess.CREATE_NO_WINDOW, text=True)
+                                   text=True, start_new_session=os.name != 'nt', **hidden_process_options())
         process.stdin.write(json.dumps(config) + '\n')
         process.stdin.close()
         (ROOT / 'relay.pid').write_text(str(process.pid))
@@ -587,8 +630,8 @@ def main(argv=None):
     parser.add_argument('--wait', type=int, default=120, help='Seconds to wait for an authorized device')
     parser.add_argument('--update-credentials', action='store_true')
     args = parser.parse_args(argv)
-    if os.name != 'nt':
-        parser.error('Run on Windows; saved credentials use Windows DPAPI.')
+    if os.name != 'nt' and sys.platform != 'darwin':
+        parser.error('Saved proxy credentials require Windows DPAPI or macOS Keychain.')
     if args.wait < 0:
         parser.error('--wait must be zero or greater.')
     adb = find_adb(args.adb)
