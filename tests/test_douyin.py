@@ -153,6 +153,38 @@ class DownloadTests(unittest.TestCase):
         self.assertFalse(self.destination.with_suffix('.part').exists())
 
 
+class CleanerCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.cleaner_root = douyin.CLEANER_ROOT
+        directory = tempfile.TemporaryDirectory(prefix='bundled cleaner ')
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        package = self.root / 'video_processor'
+        package.mkdir()
+        (package / '__main__.py').write_text('', encoding='utf-8')
+        patcher = mock.patch('douyin.CLEANER_ROOT', self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_cleaner_root_is_android_repo(self):
+        self.assertEqual(self.cleaner_root, douyin.ROOT)
+        self.assertTrue((self.cleaner_root / 'video_processor' / '__main__.py').is_file())
+
+    def test_uses_worker_python_without_repo_venv(self):
+        self.assertEqual(douyin.cleaner_command(), [str(Path(douyin.sys.executable))])
+
+    def test_prefers_repo_venv(self):
+        interpreter = self.root / '.venv' / 'Scripts' / 'python.exe'
+        interpreter.parent.mkdir(parents=True)
+        interpreter.write_bytes(b'')
+        self.assertEqual(douyin.cleaner_command(), [str(interpreter)])
+
+    def test_missing_bundled_module_reports_local_path(self):
+        (self.root / 'video_processor' / '__main__.py').unlink()
+        with self.assertRaises(RuntimeError) as raised:
+            douyin.cleaner_command()
+        self.assertIn(str(self.root), str(raised.exception))
+
 class CleanerDependencyTests(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch('douyin.cleaner_command', return_value=['cleaner python.exe'])
@@ -166,6 +198,20 @@ class CleanerDependencyTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs['stdin'], subprocess.DEVNULL)
         self.assertEqual(run.call_args.kwargs['cwd'], str(douyin.CLEANER_ROOT))
         self.assertEqual(run.call_args.kwargs['timeout'], 45)
+
+    def test_worker_uses_bundled_module_from_repo(self):
+        result = subprocess.CompletedProcess([], 0, stdout='', stderr='')
+        with mock.patch('douyin.subprocess.run', return_value=result) as run:
+            douyin.check_cleaner()
+        self.assertEqual(run.call_args.kwargs['cwd'], str(douyin.ROOT))
+
+    def test_missing_dependency_error_has_local_install_command(self):
+        result = subprocess.CompletedProcess([], 1, stdout='', stderr='missing av')
+        with mock.patch('douyin.subprocess.run', return_value=result), \
+                self.assertRaises(RuntimeError) as raised:
+            douyin.check_cleaner()
+        self.assertIn('python -m pip install -e ".[sei]"', str(raised.exception))
+        self.assertNotIn('../video-processor', str(raised.exception))
 
     def test_timeout_has_distinct_actionable_error(self):
         error = subprocess.TimeoutExpired(['cleaner python.exe'], 45)
@@ -207,6 +253,8 @@ class CleanerTests(unittest.TestCase):
         with mock.patch('douyin.subprocess.Popen', return_value=process) as popen:
             result = douyin.clean_video(['python'], self.source, self.output, self.stopped, mock.Mock())
         self.assertIn(str(self.source), popen.call_args.args[0])
+        self.assertEqual(popen.call_args.args[0][1:3], ['-m', 'video_processor'])
+        self.assertEqual(popen.call_args.kwargs['cwd'], str(douyin.ROOT))
         self.assertNotIn('--metadata-only', popen.call_args.args[0])
         return result
 

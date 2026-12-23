@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "video-processor"
+version = "0.1.0"
+description = "Conservative MP4 metadata and encoder user-data cleanup"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+sei = ["av==16.0.1"]
+
+[project.scripts]
+video-processor = "video_processor.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["video_processor*"]

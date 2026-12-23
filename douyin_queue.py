@@ -5,8 +5,8 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -14,13 +14,12 @@ import uuid
 
 import douyin
 import reels
+import shortlink_client
 from reel_comments import CommentPhone, keyboard_shown
 from search_keyboard import KeyboardRestoreError, SearchKeyboard
 from start_proxy import hidden_process_options
 
-SHORTLINK_ROOT = Path(__file__).resolve().parent.parent / 'shortlink'
 COMMENT_DESTINATION = 'https://readmore24.online/nbwt4d'
-SHORTLINK_HOST = 'short.dudutools.store'
 MAX_COMMAND_BYTES = 1024 * 1024
 
 
@@ -222,11 +221,11 @@ def read_commands(reader, queue):
 
 def generate_comment(stopped, used, timeout=30):
     douyin.check_stop(stopped)
-    npm = shutil.which('npm.cmd' if os.name == 'nt' else 'npm')
-    if not npm or not (SHORTLINK_ROOT / 'package.json').is_file():
-        raise RuntimeError('Auto Link requires npm and the sibling shortlink project.')
-    process = subprocess.Popen([npm, '--silent', 'run', 'link', '--', COMMENT_DESTINATION],
-                               cwd=str(SHORTLINK_ROOT), stdin=subprocess.DEVNULL,
+    secret = shortlink_client.load_secret()
+    douyin.check_stop(stopped)
+    process = subprocess.Popen([sys.executable, str(Path(shortlink_client.__file__).resolve()), COMMENT_DESTINATION],
+                               cwd=str(douyin.ROOT), stdin=subprocess.DEVNULL,
+                               env=dict(os.environ, WORKERLINKS_SECRET=secret),
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                **hidden_process_options())
     deadline = time.monotonic() + timeout
@@ -249,23 +248,13 @@ def generate_comment(stopped, used, timeout=30):
             process.kill()
             process.communicate()
     if process.returncode:
-        raise RuntimeError(f'Auto Link command failed (exit {process.returncode}); no comment submitted.')
-    links = []
-    for line in output.decode('utf-8', errors='replace').splitlines():
-        value = line.strip()
-        try:
-            parsed = urllib.parse.urlsplit(value)
-            if (parsed.scheme == 'https' and parsed.hostname == SHORTLINK_HOST
-                    and parsed.port in (None, 443) and not parsed.username and not parsed.password
-                    and parsed.path not in ('', '/') and not parsed.query and not parsed.fragment
-                    and all(32 < ord(character) < 127 for character in value)):
-                links.append(value)
-        except ValueError:
-            continue
-    if len(links) != 1 or links[0] in used:
+        raise RuntimeError(shortlink_client.ERROR_MESSAGES.get(process.returncode, shortlink_client.ERROR_MESSAGES[1]))
+    douyin.check_stop(stopped)
+    value = output.decode('utf-8', errors='replace').strip()
+    if not shortlink_client.valid_short_url(value) or value in used:
         raise RuntimeError('Auto Link returned no single fresh valid short URL; no comment submitted.')
-    used.add(links[0])
-    return links[0]
+    used.add(value)
+    return value
 
 
 def page_search_query(name):

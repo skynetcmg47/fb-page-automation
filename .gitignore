@@ -1,4 +1,5 @@
 /.proxy-credentials.dat
+/.shortlink-credentials.json
 /relay.pid
 /relay.log
 /__pycache__/
@@ -6,3 +7,7 @@
 /macros/
 /tools/*
 !/tools/macros/
+/.venv/
+*.egg-info/
+/build/
+/dist/

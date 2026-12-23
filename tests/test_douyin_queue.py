@@ -153,27 +153,29 @@ class CommentGeneratorTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        (self.root / 'package.json').write_text('{}')
-        for name, value in [('SHORTLINK_ROOT', self.root), ('shutil.which', mock.Mock(return_value='npm.cmd'))]:
-            patcher = mock.patch('douyin_queue.' + name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch('douyin_queue.shortlink_client.load_secret', return_value='test-worker-secret')
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.process = mock.Mock(returncode=0, pid=123)
         self.process.poll.return_value = 0
-        self.process.communicate.return_value = (('> package link\n> node scripts/create-link.mjs\n\n' + LINK + '\n').encode(), b'')
+        self.process.communicate.return_value = ((LINK + '\n').encode(), b'')
         self.stopped = threading.Event()
 
     def generate(self, used=None, **kwargs):
         with mock.patch('douyin_queue.subprocess.Popen', return_value=self.process) as popen:
             result = worker.generate_comment(self.stopped, used if used is not None else set(), **kwargs)
-        self.assertEqual(popen.call_args.kwargs['cwd'], str(self.root))
-        self.assertEqual(popen.call_args.args[0][-2:], ['--', worker.COMMENT_DESTINATION])
+        self.assertEqual(popen.call_args.kwargs['cwd'], str(douyin.ROOT))
+        self.assertEqual(popen.call_args.args[0], [sys.executable,
+            str(Path(worker.shortlink_client.__file__).resolve()), worker.COMMENT_DESTINATION])
         self.assertEqual(popen.call_args.kwargs['stdin'], subprocess.DEVNULL)
+        self.assertEqual(popen.call_args.kwargs['env']['WORKERLINKS_SECRET'], 'test-worker-secret')
+        self.assertNotIn('test-worker-secret', str(popen.call_args.args[0]))
         return result
 
-    def test_npm_banners_ignored_and_fresh_url_returned(self):
+    def test_local_client_returns_fresh_url_without_npm(self):
         used = set()
-        self.assertEqual(self.generate(used), LINK)
+        with mock.patch.dict(os.environ, {'PATH': ''}):
+            self.assertEqual(self.generate(used), LINK)
         self.assertEqual(used, {LINK})
         with self.assertRaisesRegex(RuntimeError, 'fresh'):
             self.generate(used)
@@ -181,7 +183,7 @@ class CommentGeneratorTests(unittest.TestCase):
     def test_invalid_multiple_credentialed_or_foreign_urls_rejected(self):
         outputs = ['no result', LINK + '\n' + LINK, 'https://evil.test/test',
                    'https://secret@short.dudutools.store/test', 'https://short.dudutools.store/',
-                   LINK + '?secret=value', LINK + ' invalid text']
+                   LINK + '?secret=value', LINK + ' invalid text', '> npm banner\n' + LINK]
         for output in outputs:
             self.process.communicate.return_value = (output.encode(), b'')
             with self.subTest(output=output), self.assertRaises(RuntimeError):
@@ -190,9 +192,42 @@ class CommentGeneratorTests(unittest.TestCase):
     def test_nonzero_error_does_not_expose_stderr(self):
         self.process.returncode = 1
         self.process.communicate.return_value = (b'', b'credential-value')
-        with self.assertRaisesRegex(RuntimeError, 'exit 1') as error:
+        with self.assertRaisesRegex(RuntimeError, 'request failed') as error:
             self.generate()
         self.assertNotIn('credential-value', str(error.exception))
+
+    def test_client_error_codes_have_safe_actionable_messages(self):
+        for code, message in worker.shortlink_client.ERROR_MESSAGES.items():
+            self.process.returncode = code
+            self.process.communicate.return_value = (b'credential-value', b'credential-value')
+            with self.subTest(code=code), self.assertRaisesRegex(RuntimeError, 'Auto Link|WORKERLINKS_SECRET') as error:
+                self.generate()
+            self.assertEqual(str(error.exception), message)
+            self.assertNotIn('credential-value', str(error.exception))
+
+    def test_stop_during_request_kills_client_and_does_not_accept_link(self):
+        self.process.poll.return_value = None
+        def respond(timeout=None):
+            if timeout is not None:
+                self.stopped.set()
+                raise subprocess.TimeoutExpired(['python'], timeout)
+            return (b'', b'')
+        self.process.communicate.side_effect = respond
+        used = set()
+        with mock.patch('douyin_queue.subprocess.run'), self.assertRaises(douyin.Cancelled):
+            self.generate(used)
+        self.process.kill.assert_called_once()
+        self.assertFalse(used)
+
+    def test_stop_after_response_does_not_accept_link(self):
+        def respond(**kwargs):
+            self.stopped.set()
+            return (LINK.encode(), b'')
+        self.process.communicate.side_effect = respond
+        used = set()
+        with self.assertRaises(douyin.Cancelled):
+            self.generate(used)
+        self.assertFalse(used)
 
     def test_timeout_and_cancel_terminate_process_tree(self):
         self.process.poll.return_value = None
@@ -206,8 +241,8 @@ class CommentGeneratorTests(unittest.TestCase):
             self.generate()
         popen.assert_not_called()
 
-    def test_missing_project_or_npm_does_not_start_process(self):
-        with mock.patch('douyin_queue.shutil.which', return_value=None), \
+    def test_missing_credentials_does_not_start_process(self):
+        with mock.patch('douyin_queue.shortlink_client.load_secret', side_effect=worker.shortlink_client.ShortlinkError(2)), \
                 mock.patch('douyin_queue.subprocess.Popen') as popen, self.assertRaises(RuntimeError):
             worker.generate_comment(self.stopped, set())
         popen.assert_not_called()

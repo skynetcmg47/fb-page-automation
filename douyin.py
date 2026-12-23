@@ -17,7 +17,7 @@ import reels
 from start_proxy import hidden_process_options
 
 ROOT = Path(__file__).resolve().parent
-CLEANER_ROOT = ROOT.parent / 'video-processor'
+CLEANER_ROOT = ROOT
 JOB_ROOT = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'AndroidTools' / 'douyin-jobs'
 SAVETIK_PAGE = 'https://savetik.io/vi/douyin-video-downloader'
 SAVETIK_API = 'https://savetik.io/api/ajaxSearch'
@@ -241,7 +241,8 @@ def check_cleaner():
     if result.returncode:
         detail = result.stderr.strip()[-2000:] or result.stdout.strip()[-2000:]
         raise RuntimeError('Cleaner needs Python 3.11+, PyAV, FFmpeg and FFprobe. '
-                           'Install video-processor with its [sei] extra before retrying. '
+                           'Install the bundled cleaner dependencies with python -m pip install -e ".[sei]" '
+                           'from the Android Tools repo before retrying. '
                            f'Interpreter: {command[0]}. {detail}'.rstrip())
     return command
 

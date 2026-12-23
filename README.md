@@ -60,23 +60,28 @@ worker command lines or progress logs. Phone/cloud backup settings are unchanged
 ### Douyin Reels
 
 The **Douyin Reels** tab accepts a long list of Douyin links or pasted share text,
-downloads through Savetik, and cleans each file with the sibling `video-processor`
-project. Each video publishes to **one** selected Facebook Page, rotating through
+downloads through Savetik, and cleans each file with the bundled `video_processor`
+module. Each video publishes to **one** selected Facebook Page, rotating through
 checked Pages in loaded list order. More links can be added while running.
 Use videos you have permission to download and publish.
 
 Setup:
 
-- Keep the cleaner at `../video-processor` relative to this project. Install its
-  SEI dependencies with `python -m pip install -e "../video-processor[sei]"`.
+- The cleaner lives in this repo under `video_processor/`; no sibling project is
+  required. From this repo root, install its SEI dependencies with
+  `python -m pip install -e ".[sei]"`.
 - Cleaning requires Python 3.11+, PyAV, FFmpeg and FFprobe. The worker prefers the
-  cleaner project's `.venv/Scripts/python.exe` when present, otherwise its own
+  repo's `.venv/Scripts/python.exe` when present, otherwise its own
   Python interpreter. Existing tools keep their previous Python requirements.
+- Standalone cleaner CLI: `python -m video_processor --help`. Its desktop UI is
+  available through `Open Video Cleaner.cmd`; details are in
+  `video_processor/README.md`. Cleaner tests run with
+  `python -m unittest discover -s tests -p "test_video_processor_*.py" -v`.
 - Keep selected phone unlocked with Business Suite in English, signed in with
   access to selected Pages. Close existing composers or comment screens first.
-- For **Auto Link** comments, keep Node/npm and the configured sibling `shortlink`
-  project available. Its existing environment/secret configuration is reused;
-  this app does not read, display or copy its credentials.
+- For **Auto Link** comments, configure `WORKERLINKS_SECRET` in the environment or
+  the local `.shortlink-credentials.json` file described below. The bundled Python
+  client needs no Node/npm or sibling `shortlink` checkout.
 - Unicode Page names first use an unchanged ASCII segment when available (for
   example, `Damir Toma` for the reported Page name). Results must still match
   the full original Page name and business/account exactly. Search text is not
@@ -141,13 +146,34 @@ results fail safely with no scrolling fallback.
 Page search/selection is preflighted before downloading the assigned video.
 Keyboard restoration failure stops the session; it is not silently ignored.
 
-**Auto Link** runs `npm run link -- "https://readmore24.online/nbwt4d"` in
-`../shortlink` after each Reel is verified Published. It accepts one fresh HTTPS
-URL from the configured short-link origin and posts that URL as the Page's
-comment. Command timeout is 30 seconds. Generation or comment failure leaves the
+**Auto Link** calls `https://short.dudutools.store/api/links` through the bundled
+`shortlink_client.py` after each Reel is verified Published. It requests one fresh
+link to `https://readmore24.online/nbwt4d`, validates the returned HTTPS URL, and
+posts that URL as the Page's comment. HTTP timeout is 15 seconds; the client process
+has a 30-second deadline and is terminated on Stop. Redirects and automatic retries
+are disabled. Generation or comment failure leaves the
 Reel published and continues when Home recovery is safe. Unknown comments or
 publications are never automatically resubmitted; inspect the Page manually.
 An unsafe publication state or unrecoverable phone screen stops remaining jobs.
+
+Auto Link reads nonempty `WORKERLINKS_SECRET` from the environment first, otherwise
+the repo-local `.shortlink-credentials.json` (resolved relative to the client, not
+the working directory). Its format is:
+
+```json
+{"WORKERLINKS_SECRET": "replace-with-worker-secret"}
+```
+
+This file contains a plaintext secret and must never be committed or shared.
+It is Git-ignored. Existing credentials were copied once during this integration;
+runtime never reads another checkout. On another machine, configure the secret
+locally. After rotating the Worker's secret, update this file or the environment
+and restart Android Tools so it inherits environment changes. Missing or malformed
+configuration reports setup instructions; HTTP 401/403 means check the secret,
+429 means rate limited, and timeout/network errors require checking connectivity.
+Failures never log the secret or raw server response. Manual and None comment
+modes do not require credentials. Standalone client usage (creates a real link):
+`python shortlink_client.py "https://readmore24.online/nbwt4d"`.
 
 Cleaning removes identifying MP4 tags and positively matched H.264 encoder SEI,
 without cropping, visual edits or re-encoding. **It does not detect or remove
