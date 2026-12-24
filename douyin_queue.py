@@ -13,6 +13,7 @@ import urllib.parse
 import uuid
 
 import douyin
+import douyin_storage
 import reels
 import shortlink_client
 from reel_comments import CommentPhone, keyboard_shown
@@ -55,7 +56,9 @@ def can_continue_job(job):
 def load_session(session_id, serial):
     session_id = uuid.UUID(session_id).hex
     try:
-        saved = json.loads((douyin.JOB_ROOT / session_id / 'session.json').read_text(encoding='utf-8'))
+        directory = douyin_storage.job_directory(douyin.JOB_ROOT, douyin.JOB_ROOT / session_id)
+        douyin_storage.check_tree(directory)
+        saved = json.loads((directory / 'session.json').read_text(encoding='utf-8'))
     except (OSError, ValueError) as error:
         raise RuntimeError(f'Cannot read saved Douyin session: {error}') from error
     if not isinstance(saved, dict) or not isinstance(saved.get('settings'), dict):
@@ -291,20 +294,36 @@ class DouyinPhone(CommentPhone):
             raise
 
     def recover(self):
+        self.recovery_detail = ''
         if self.keyboard_restore_failed:
+            self.recovery_detail = 'Keyboard restoration failed; restore the original keyboard manually.'
             return False
         if self.search_open:
             try:
                 for unused in range(3):
-                    window = self.window()
+                    try:
+                        window = self.window()
+                    except reels.DEVICE_ERRORS as error:
+                        self.recovery_detail = str(error)
+                        time.sleep(0.5)
+                        continue
                     if self.is_home(window):
                         self.search_open = False
+                        self.owned_composer = False
+                        self.recovery_detail = ''
                         return True
+                    if self.is_insights(window) or self.has(window, 'Home') and self.has(window, 'Content'):
+                        self.search_open = False
+                        break
                     if len(self.comment_fields(window)) != 1 and not self.has(window, 'Search for accounts and profiles'):
+                        self.recovery_detail = 'Page search recovery found an unsupported screen; no Back sent.'
                         return False
                     self.back()
-                return False
-            except reels.DEVICE_ERRORS:
+                else:
+                    self.recovery_detail = self.recovery_detail or 'Page search still open after three recovery steps.'
+                    return False
+            except reels.DEVICE_ERRORS as error:
+                self.recovery_detail = str(error)
                 return False
         return super().recover()
 
@@ -391,13 +410,26 @@ class DouyinPhone(CommentPhone):
 
 
 def run_session(adb, serial, request, emit, reader, phone=None):
+    session_id = uuid.UUID(request['session_id']).hex if request.get('session_id') else uuid.uuid4().hex
+    douyin.JOB_ROOT.mkdir(parents=True, exist_ok=True)
+    with douyin_storage.session_lock(douyin.JOB_ROOT, session_id) as acquired:
+        if not acquired:
+            raise RuntimeError('Douyin session is already running.')
+        result = _run_session(adb, serial, dict(request, session_id=session_id), emit, reader, phone)
+    if not douyin_storage.prune_sessions(douyin.JOB_ROOT, emit):
+        result.update(ok=False, message=result['message'] + ' Session retention failed; see Progress.')
+    return result
+
+
+def _run_session(adb, serial, request, emit, reader, phone=None):
     resuming = request.get('resume_session') is True
     session_id = uuid.UUID(request['session_id']).hex if request.get('session_id') else uuid.uuid4().hex
-    directory = douyin.JOB_ROOT / session_id
+    directory = douyin_storage.job_directory(douyin.JOB_ROOT, douyin.JOB_ROOT / session_id)
     saved = None
     if resuming:
         saved = load_session(session_id, serial)
         request = saved['settings']
+    created_at = douyin_storage.creation_time(saved, directory) if saved else time.time()
     caption = reels.validate_caption(request.get('caption'))
     mode = request.get('comment_mode', 'Manual')
     if mode not in ('None', 'Manual', 'Auto Link'):
@@ -420,7 +452,8 @@ def run_session(adb, serial, request, emit, reader, phone=None):
 
     def save(job=None):
         with queue.condition:
-            records = [('session.json', dict(session_id=session_id, settings=settings, jobs=queue.jobs,
+            records = [('session.json', dict(session_id=session_id, created_at=created_at,
+                                            settings=settings, jobs=queue.jobs,
                                             used_links=sorted(used_links), used_videos=sorted(used_videos)))]
             if job:
                 records.insert(0, (job['job_id'] + '.json', job))
@@ -446,6 +479,8 @@ def run_session(adb, serial, request, emit, reader, phone=None):
     failure = ''
     try:
         save()
+        if not douyin_storage.prune_sessions(douyin.JOB_ROOT, emit):
+            raise RuntimeError('Session retention failed; no new videos downloaded. See Progress.')
         douyin.check_stop(queue.stopped)
         if resuming and not phone.is_home(phone.window()):
             raise RuntimeError('Return Meta Business Suite to Home, then click Continue Remaining Jobs again.')
@@ -475,7 +510,8 @@ def run_session(adb, serial, request, emit, reader, phone=None):
                 emit('douyin_status', **job)
                 save(job)
                 if not phone.recover():
-                    raise RuntimeError('Cannot recover Home after Page search; remaining videos skipped.')
+                    detail = getattr(phone, 'recovery_detail', '')
+                    raise RuntimeError(f'Cannot recover Home after Page search; remaining videos skipped. {detail}'.strip())
                 continue
 
             def job_emit(kind, **fields):
@@ -492,7 +528,7 @@ def run_session(adb, serial, request, emit, reader, phone=None):
                 dict(source=job['source'], caption=caption, comment=comment,
                      pages=[{field: job[field] for field in ('key', 'group', 'name')}]),
                 job_emit, queue.stopped, phone, prepared=True, comment_factory=factory,
-                accept_video=accept_video)
+                accept_video=accept_video, session_id=session_id)
             rows = result.get('douyin_results', [])
             job['failed'] = not result.get('ok') and not result.get('cancelled')
             if rows:
@@ -505,9 +541,12 @@ def run_session(adb, serial, request, emit, reader, phone=None):
             emit('douyin_status', **job)
             save(job)
             if result.get('fatal'):
-                raise RuntimeError('Publication state unsafe; inspect latest job before starting another session.')
+                emit('log', message=f'{job["group"]} / {job["name"]}: {job["status"]}. '
+                     'Job will not be retried; inspect this Page manually. '
+                     'Recovering Home before continuing remaining jobs.')
             if not queue.stopped.is_set() and not phone.recover():
-                raise RuntimeError('Cannot recover Business Suite Home; remaining videos skipped.')
+                detail = getattr(phone, 'recovery_detail', '')
+                raise RuntimeError(f'Cannot recover Business Suite Home; remaining videos skipped. {detail}'.strip())
     except douyin.Cancelled as error:
         emit('log', message=str(error))
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
@@ -530,6 +569,9 @@ def run_session(adb, serial, request, emit, reader, phone=None):
     ok = not failure and all(job['status'] == 'Published' and job['comment_status'] in
                             ('Posted', 'Not requested') for job in queue.jobs)
     message = f'Douyin session: {published}/{len(queue.jobs)} Reels published.'
+    cleanup_warnings = sum(job.get('cleanup_status') == 'Failed' for job in queue.jobs)
+    if cleanup_warnings:
+        message += f' Cleanup warnings: {cleanup_warnings}; see Progress for remaining files.'
     if failure:
         message += ' ' + failure
     cancelled = queue.stopped.is_set() and not failure and not any(

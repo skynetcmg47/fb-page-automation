@@ -155,18 +155,28 @@ class CommentPhone(ReelPhone):
         raise RuntimeError('Comment submission not verified. Inspect Reel before retrying; duplicate comment risk.')
 
     def recover(self):
+        self.recovery_detail = ''
         if self.comment_open:
             try:
                 for unused in range(4):
-                    window = self.window()
-                    if self.has(window, 'Reel insights') or self.is_home(window):
+                    try:
+                        window = self.window()
+                    except DEVICE_ERRORS as error:
+                        self.recovery_detail = str(error)
+                        time.sleep(0.5)
+                        continue
+                    if (self.is_insights(window) or self.is_home(window)
+                            or self.has(window, 'Home') and self.has(window, 'Content')):
                         self.comment_open = False
                         break
                     if not self.comment_fields(window):
+                        self.recovery_detail = 'Comment recovery found an unsupported screen; no Back sent.'
                         return False
                     self.back()
                 else:
+                    self.recovery_detail = self.recovery_detail or 'Comment composer still open after four recovery steps.'
                     return False
-            except DEVICE_ERRORS:
+            except DEVICE_ERRORS as error:
+                self.recovery_detail = str(error)
                 return False
         return super().recover()

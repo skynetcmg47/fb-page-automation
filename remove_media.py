@@ -105,6 +105,34 @@ def remove_imported_media(adb, serial, emit):
             'Camera photos, other albums, and PC originals kept.'}
 
 
+def remove_reel_import(adb, serial, destination):
+    root = device_shell(adb, serial, 'readlink', '-f', '/sdcard')
+    if not re.fullmatch(r'/storage/(?:emulated/\d+|[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4})', root):
+        raise RuntimeError(f'Cannot safely resolve phone shared storage: {root!r}')
+    path = imported_path(destination, root)
+    if not path or not REEL_ALBUM.fullmatch(PurePosixPath(path).parent.name):
+        raise RuntimeError('Cleanup requires an exact generated Reel import path.')
+    album = str(PurePosixPath(path).parent)
+    for target in (root + '/Movies', album, path):
+        check_path(adb, serial, target)
+    for row_id, original in query_imports(adb, serial, root).get(path, []):
+        output = device_shell(adb, serial, 'content', 'delete', '--uri', MEDIA_URI,
+                              '--where', f'_id={row_id} AND _data={sql_string(original)}')
+        if not re.fullmatch(r'Deleted \d+ rows\.', output.strip()):
+            raise RuntimeError(f'Media library deletion not verified: {output[:200]}')
+    check_path(adb, serial, path)
+    device_shell(adb, serial, 'rm', '-f', '--', path)
+    device_shell(adb, serial, 'sh', '-c',
+                 'if [ -e "$1" ] || [ -L "$1" ]; then exit 1; fi', 'android-tools', path)
+    if path in query_imports(adb, serial, root):
+        raise RuntimeError(f'Gallery entry remains after deletion: {path}')
+    check_path(adb, serial, album)
+    device_shell(adb, serial, 'sh', '-c',
+                 'if [ -d "$1" ]; then '
+                 'if [ -z "$(find "$1" -mindepth 1 -maxdepth 1 -print -quit)" ]; then '
+                 'rmdir -- "$1" || exit 1; fi; fi', 'android-tools', album)
+    return f'Removed phone video and gallery entry: {path}; empty import album removed when applicable.'
+
 def snapshot_imports(adb, serial, root):
     entries = query_imports(adb, serial, root)
     for folder in ('Pictures', 'Movies'):

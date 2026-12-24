@@ -415,6 +415,26 @@ class PageSearchTests(unittest.TestCase):
         self.assertFalse(self.phone.recover())
         self.phone.back.assert_not_called()
 
+    def test_stale_search_flag_on_post_insights_delegates_to_home_recovery(self):
+        self.phone.search_open = True
+        self.phone.window.side_effect = None
+        self.phone.window.return_value = screen(node('Post insights'), node('Back', press=True))
+        self.phone.back = mock.Mock()
+        with mock.patch.object(worker.CommentPhone, 'recover', return_value=True) as recover:
+            self.assertTrue(self.phone.recover())
+        self.assertFalse(self.phone.search_open)
+        recover.assert_called_once_with()
+        self.phone.back.assert_not_called()
+
+    def test_search_read_error_retries_without_blind_back(self):
+        self.phone.search_open = True
+        home = screen(node('Edit profile'), node('Facebook followers'))
+        self.phone.window.side_effect = [RuntimeError('UI busy'), home]
+        self.phone.back = mock.Mock()
+        self.assertTrue(self.phone.recover())
+        self.assertFalse(self.phone.search_open)
+        self.phone.back.assert_not_called()
+
 
 class BlockingReader:
     def __init__(self):
@@ -472,6 +492,63 @@ class SessionTests(unittest.TestCase):
         self.phone.load_pages.assert_called_once()
         saved = json.loads((self.root / self.session_id / 'session.json').read_text())
         self.assertEqual(len(saved['jobs']), 3)
+
+    def test_session_creation_timestamp_persisted_and_owner_passed_to_pipeline(self):
+        def pipeline(*args, **kwargs):
+            self.assertEqual(kwargs['session_id'], self.session_id)
+            return self.pipeline(*args, **kwargs)
+        self.run_session(pipeline=pipeline)
+        saved = json.loads((self.root / self.session_id / 'session.json').read_text())
+        self.assertIsInstance(saved['created_at'], (float, int))
+
+    def test_cleanup_failure_continues_all_jobs_without_changing_published(self):
+        def pipeline(*args, **kwargs):
+            result = self.pipeline(*args, **kwargs)
+            result['douyin_results'][0].update(cleanup_status='Failed', cleanup_detail='Permission denied')
+            return result
+        result = self.run_session(pipeline=pipeline)
+        self.assertTrue(result['ok'])
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual([job['status'] for job in result['douyin_results']], ['Published', 'Published'])
+        self.assertTrue(all(not job['failed'] for job in result['douyin_results']))
+        self.assertIn('Cleanup warnings: 2', result['message'])
+        saved = json.loads((self.root / self.session_id / 'session.json').read_text())
+        self.assertTrue(all(job['cleanup_status'] == 'Failed' for job in saved['jobs']))
+
+    def test_cleanup_warning_keeps_unknown_publication_and_continues_other_page(self):
+        def pipeline(*args, **kwargs):
+            result = self.pipeline(*args, **kwargs)
+            if len(self.calls) == 1:
+                result.update(ok=False, fatal=True)
+                result['douyin_results'][0]['status'] = 'Unknown'
+            result['douyin_results'][0].update(cleanup_status='Failed', cleanup_detail='Permission denied')
+            return result
+        result = self.run_session(pipeline=pipeline)
+        self.assertFalse(result['ok'])
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual([job['status'] for job in result['douyin_results']], ['Unknown', 'Published'])
+        self.assertIn('Cleanup warnings: 2', result['message'])
+
+    def test_retention_runs_before_first_download(self):
+        expired = []
+        for created in range(3):
+            directory = self.root / uuid.uuid4().hex
+            directory.mkdir()
+            (directory / 'session.json').write_text(json.dumps(dict(session_id=directory.name,
+                                                                  created_at=created, jobs=[])))
+            expired.append(directory)
+        def pipeline(*args, **kwargs):
+            self.assertFalse(expired[0].exists())
+            self.assertEqual(len(list(self.root.glob('*/session.json'))), 3)
+            return self.pipeline(*args, **kwargs)
+        self.assertTrue(self.run_session(pipeline=pipeline)['ok'])
+
+    def test_retention_failure_prevents_new_downloads(self):
+        with mock.patch('douyin_storage.prune_sessions', return_value=False):
+            result = self.run_session()
+        self.assertFalse(result['ok'])
+        self.assertFalse(self.calls)
+        self.phone.prepare.assert_not_called()
 
     def test_live_append_while_waiting_resumes_rotation_and_stop_ends_session(self):
         reader = BlockingReader()
@@ -561,15 +638,69 @@ class SessionTests(unittest.TestCase):
         self.assertEqual([job['status'] for job in result['douyin_results']], ['Skipped', 'Published'])
         self.assertEqual([request['pages'][0]['name'] for request in self.calls], ['One', 'Two'])
 
-    def test_uncertain_publication_stops_without_retry_or_reassignment(self):
+    def test_uncertain_publication_recovers_home_and_continues_without_retry_or_reassignment(self):
+        def pipeline(*args, **kwargs):
+            self.assertEqual(self.phone.recover.call_count, len(self.calls))
+            result = self.pipeline(*args, **kwargs)
+            if len(self.calls) == 1:
+                result.update(ok=False, fatal=True)
+                result['douyin_results'][0].update(status='Unknown', detail='Inspect Page before retrying.')
+            return result
+        result = self.run_session(pipeline=pipeline)
+        self.assertFalse(result['ok'])
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual([job['status'] for job in result['douyin_results']], ['Unknown', 'Published'])
+        self.assertEqual([request['source'] for request in self.calls], [SOURCE, OTHER])
+        self.assertEqual([request['pages'][0]['name'] for request in self.calls], ['One', 'Two'])
+        self.assertEqual(self.phone.recover.call_count, 2)
+        saved = json.loads((self.root / self.session_id / 'session.json').read_text())
+        self.assertEqual(saved['jobs'][0]['status'], 'Unknown')
+        self.assertEqual(saved['jobs'][0]['detail'], 'Inspect Page before retrying.')
+        self.assertFalse(worker.can_continue_job(saved['jobs'][0]))
+        self.assertTrue(any('Job will not be retried' in event.get('message', '') for event in self.events))
+
+    def test_failed_publication_with_fatal_flag_continues_other_page_after_home(self):
+        def pipeline(*args, **kwargs):
+            self.assertEqual(self.phone.recover.call_count, len(self.calls))
+            result = self.pipeline(*args, **kwargs)
+            if len(self.calls) == 1:
+                result.update(ok=False, fatal=True)
+                result['douyin_results'][0]['status'] = 'Failed'
+            return result
+        result = self.run_session(pipeline=pipeline)
+        self.assertFalse(result['ok'])
+        self.assertEqual([job['status'] for job in result['douyin_results']], ['Failed', 'Published'])
+        self.assertEqual([request['source'] for request in self.calls], [SOURCE, OTHER])
+
+    def test_uncertain_publication_stops_only_when_home_recovery_fails(self):
+        self.phone.recover.return_value = False
+        self.phone.recovery_detail = 'ADB disconnected during Home recovery.'
+
         def pipeline(*args, **kwargs):
             result = self.pipeline(*args, **kwargs)
+            result.update(ok=False, fatal=True)
             result['douyin_results'][0]['status'] = 'Unknown'
-            result['fatal'] = True
             return result
         result = self.run_session(pipeline=pipeline)
         self.assertEqual(len(self.calls), 1)
         self.assertEqual([job['status'] for job in result['douyin_results']], ['Unknown', 'Skipped'])
+        self.phone.recover.assert_called_once()
+        self.assertIn('Cannot recover Business Suite Home', result['message'])
+        self.assertIn('ADB disconnected during Home recovery.', result['message'])
+        self.assertTrue(worker.can_continue_job(result['douyin_results'][1]))
+
+    def test_stop_after_uncertain_publication_does_not_start_other_page(self):
+        def pipeline(*args, **kwargs):
+            result = self.pipeline(*args, **kwargs)
+            result.update(ok=False, fatal=True)
+            result['douyin_results'][0]['status'] = 'Unknown'
+            args[4].set()
+            return result
+        result = self.run_session(pipeline=pipeline)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual([job['status'] for job in result['douyin_results']], ['Unknown', 'Skipped'])
+        self.assertFalse(result['cancelled'])
+        self.phone.recover.assert_not_called()
 
     def test_unrecoverable_home_stops_remaining_videos(self):
         self.phone.recover.return_value = False
@@ -581,6 +712,8 @@ class SessionTests(unittest.TestCase):
         self.phone.recover.return_value = False
         first = self.run_session()
         original_ids = [job['job_id'] for job in first['douyin_results']]
+        session_file = self.root / self.session_id / 'session.json'
+        original_created_at = json.loads(session_file.read_text())['created_at']
         self.assertEqual([job['status'] for job in first['douyin_results']],
                          ['Published', 'Skipped', 'Skipped'])
         self.phone.recover.return_value = True
@@ -591,10 +724,12 @@ class SessionTests(unittest.TestCase):
         self.assertEqual([job['job_id'] for job in result['douyin_results']], original_ids)
         self.assertEqual([call['pages'][0]['name'] for call in self.calls], ['One', 'Two', 'One'])
         self.assertTrue(all(call['caption'] == 'Caption' and call['comment'] == '' for call in self.calls))
+        self.assertEqual(json.loads(session_file.read_text())['created_at'], original_created_at)
         self.phone.is_home.assert_called_once()
 
     def test_continue_excludes_failed_unknown_and_published_jobs(self):
         self.request['sources'] += ['https://v.douyin.com/third/', 'https://v.douyin.com/fourth/']
+        self.phone.recover.side_effect = [True, True, False]
 
         def pipeline(*args, **kwargs):
             result = self.pipeline(*args, **kwargs)
@@ -606,6 +741,7 @@ class SessionTests(unittest.TestCase):
         first = self.run_session(pipeline=pipeline)
         self.assertEqual([job['status'] for job in first['douyin_results']],
                          ['Published', 'Failed', 'Unknown', 'Skipped'])
+        self.phone.recover.side_effect = None
         self.request = dict(session_id=self.session_id, resume_session=True)
         result = self.run_session()
         self.assertEqual(len(self.calls), 4)

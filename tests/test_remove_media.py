@@ -26,6 +26,7 @@ class FakePhone:
         self.delete_output = None
         self.query_output = None
         self.keep_rows = False
+        self.removed_albums = []
 
     def shell(self, adb, serial, *arguments, **kwargs):
         if adb != 'adb' or serial != 'PHONE':
@@ -68,6 +69,10 @@ class FakePhone:
             script, path = arguments[2], arguments[-1]
             if 'readlink -f' in script:
                 return self.redirects.get(path, path)
+            if 'rmdir --' in script:
+                if not any(str(PurePosixPath(item).parent) == path for item in self.files):
+                    self.removed_albums.append(path)
+                return ''
             if 'find ' in script:
                 albums = {str(PurePosixPath(item).parent) for item in self.files}
                 return ''.join(album + '\0' for album in sorted(albums)
@@ -181,6 +186,66 @@ class RemoveMediaTests(unittest.TestCase):
         for path in (PHOTO, VIDEO, REEL, PHOTO.replace('.jpg', '.HEIC')):
             self.assertEqual(remove_media.imported_path(path, ROOT), path)
 
+
+class ReelImportCleanupTests(unittest.TestCase):
+    def run_cleanup(self, phone, destination=REEL):
+        with mock.patch('remove_media.device_shell', side_effect=phone.shell):
+            return remove_media.remove_reel_import('adb', 'PHONE', destination)
+
+    def test_exact_video_and_alias_rows_removed_other_imports_kept(self):
+        phone = FakePhone([REEL, PHOTO, VIDEO], [(1, REEL), (2, REEL.replace(ROOT, '/sdcard')), (3, PHOTO)])
+        self.run_cleanup(phone, REEL.replace(ROOT, '/sdcard'))
+        self.assertEqual(phone.files, {PHOTO, VIDEO})
+        self.assertEqual(phone.rows, {3: PHOTO})
+        self.assertEqual(phone.removed_albums, [str(PurePosixPath(REEL).parent)])
+
+    def test_nonempty_album_is_not_removed(self):
+        sibling = str(PurePosixPath(REEL).parent / 'other.mp4')
+        phone = FakePhone([REEL, sibling], [(1, REEL)])
+        self.run_cleanup(phone)
+        self.assertEqual(phone.files, {sibling})
+        self.assertFalse(phone.removed_albums)
+
+    def test_missing_file_and_stale_gallery_rows_are_idempotent(self):
+        phone = FakePhone([], [(1, REEL)])
+        self.run_cleanup(phone)
+        self.run_cleanup(phone)
+        self.assertFalse(phone.rows)
+
+    def test_unknown_albums_are_refused_before_any_delete(self):
+        for destination in (PHOTO, VIDEO, ROOT + '/DCIM/Camera/video.mp4'):
+            phone = FakePhone([destination], [(1, destination)])
+            with self.subTest(destination=destination), self.assertRaises(RuntimeError):
+                self.run_cleanup(phone, destination)
+            self.assertEqual(phone.files, {destination})
+
+    def test_linked_album_or_file_is_refused(self):
+        for target in (ROOT + '/Movies', str(PurePosixPath(REEL).parent), REEL):
+            phone = FakePhone([REEL], [(1, REEL)])
+            phone.redirects[target] = ROOT + '/DCIM/Camera'
+            with self.subTest(target=target), self.assertRaises(RuntimeError):
+                self.run_cleanup(phone)
+            self.assertEqual(phone.files, {REEL})
+
+    def test_provider_failure_preserves_file(self):
+        phone = FakePhone([REEL], [(1, REEL)])
+        phone.delete_output = 'Permission denied'
+        with self.assertRaises(RuntimeError):
+            self.run_cleanup(phone)
+        self.assertEqual(phone.files, {REEL})
+
+    def test_silent_provider_failure_is_reported(self):
+        phone = FakePhone([REEL], [(1, REEL)])
+        phone.keep_rows = True
+        with self.assertRaisesRegex(RuntimeError, 'Gallery entry remains'):
+            self.run_cleanup(phone)
+
+    def test_file_failure_keeps_album_and_reports_error(self):
+        phone = FakePhone([REEL])
+        phone.fail_paths.add(REEL)
+        with self.assertRaisesRegex(RuntimeError, 'Permission denied'):
+            self.run_cleanup(phone)
+        self.assertFalse(phone.removed_albums)
 
 class RemoveMediaWorkerTests(unittest.TestCase):
     def run_request(self, **fields):

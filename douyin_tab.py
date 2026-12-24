@@ -400,8 +400,10 @@ class DouyinTab(ReelTab):
                         + warning + '\n\nSession waits for more links until stopped. '
                         'Auto Link generates a fresh URL for https://readmore24.online/nbwt4d per published Reel. '
                         'Cleaning removes tags and known encoder SEI only; '
-                        'no invisible-watermark guarantee. Original and cleaned files remain on PC. '
-                        'Imported video remains on phone. Keep phone untouched until finished.')
+                        'no invisible-watermark guarantee. After each verified publish and comment attempt, '
+                        'phone video, gallery entry, empty import album and PC video copies are removed. '
+                        'Only 3 newest sessions are kept; older stopped sessions cannot continue. '
+                        'Keep phone untouched until finished.')
         if not messagebox.askyesno('Confirm Douyin Reel Batch', confirmation, default='no', parent=self.root):
             return
         allow_unicode_keyboard = False

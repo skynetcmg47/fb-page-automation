@@ -11,9 +11,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 
 import reels
+import douyin_storage
 from start_proxy import hidden_process_options
 
 ROOT = Path(__file__).resolve().parent
@@ -295,7 +295,7 @@ def clean_video(command, source, destination, stopped, emit):
 
 
 def run_pipeline(adb, serial, request, emit, stopped, phone=None, prepared=False,
-                 comment_factory=None, accept_video=None):
+                 comment_factory=None, accept_video=None, session_id=None):
     source = normalize_source(request.get('source'))
     caption = reels.validate_caption(request.get('caption'))
     comment = reels.validate_comment(request.get('comment', ''))
@@ -306,10 +306,10 @@ def run_pipeline(adb, serial, request, emit, stopped, phone=None, prepared=False
         emit('progress', current=0, total=3, message='Checking cleaner dependencies...')
         command = check_cleaner()
         check_stop(stopped)
-        job = JOB_ROOT / uuid.uuid4().hex
-        job.mkdir(parents=True, exist_ok=False)
+        job = douyin_storage.create_job(JOB_ROOT, session_id)
         emit('douyin_job', directory=str(job))
-        emit('log', message=f'Job files kept at {job}. Cleaning does not remove proprietary invisible watermarks.')
+        emit('log', message=f'Job reports kept at {job}; published video copies are removed. '
+             'Cleaning does not remove proprietary invisible watermarks.')
         emit('progress', current=0, total=3, message='Downloading Douyin video through Savetik...')
         original = job / 'original.mp4'
         cleaned = job / 'cleaned.mp4'
@@ -327,7 +327,7 @@ def run_pipeline(adb, serial, request, emit, stopped, phone=None, prepared=False
                                      dict(video=str(cleaned), caption=caption, comment=comment, pages=pages),
                                      emit, stopped, phone, status_event='douyin_status',
                                      results_key='douyin_results', prepared=prepared,
-                                     comment_factory=comment_factory)
+                                     comment_factory=comment_factory, cleanup_imported=True)
         result.update(job_directory=str(job), cleaned_video=str(cleaned))
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         result = {'ok': False, 'cancelled': isinstance(error, Cancelled), 'message': str(error),
@@ -337,6 +337,25 @@ def run_pipeline(adb, serial, request, emit, stopped, phone=None, prepared=False
         if job:
             result['job_directory'] = str(job)
     if job:
+        rows = result.get('douyin_results', [])
+        if rows and all(row.get('status') == 'Published' for row in rows):
+            try:
+                douyin_storage.remove_local_videos(JOB_ROOT, job)
+                for row in rows:
+                    row['cleanup_detail'] = row.get('cleanup_detail', '') + ' PC original and cleaned video removed.'
+                    if row.get('cleanup_status') != 'Failed':
+                        row['cleanup_status'] = 'Removed'
+                emit('log', message=f'Removed published PC video copies: {job}')
+            except (OSError, RuntimeError, ValueError) as error:
+                for row in rows:
+                    row.update(cleanup_status='Failed', cleanup_detail=row.get('cleanup_detail', '') +
+                               f' PC cleanup failed: {error}')
+            for row in rows:
+                emit('douyin_status', **row)
+            if any(row.get('cleanup_status') == 'Failed' for row in rows):
+                warning = 'Media cleanup warning; publication unchanged. ' + rows[0]['cleanup_detail']
+                emit('log', message=warning)
+                result['message'] += ' ' + warning
         (job / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
     return result
 

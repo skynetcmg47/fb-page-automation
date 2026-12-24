@@ -193,7 +193,14 @@ has a 30-second deadline and is terminated on Stop. Redirects and automatic retr
 are disabled. Generation or comment failure leaves the
 Reel published and continues when Home recovery is safe. Unknown comments or
 publications are never automatically resubmitted; inspect the Page manually.
-An unsafe publication state or unrecoverable phone screen stops remaining jobs.
+Failed or Unknown publication jobs do not stop the queue: it returns to a verified
+Business Suite Home, then continues with the next assigned video/Page without
+retrying or reassigning the failed/Unknown job. If Home cannot be recovered safely,
+remaining jobs stop for manual inspection.
+Both **Reel insights** and **Post insights** layouts are supported when reading
+Reel timestamps and returning Home. Recovery retries transient UI-read failures
+without blind navigation; persistent failures include the underlying reason in
+Progress. Existing unowned composers/drafts are not discarded.
 
 Auto Link reads nonempty `WORKERLINKS_SECRET` from the environment first, otherwise
 the repo-local `.shortlink-credentials.json` (resolved relative to the client, not
@@ -208,8 +215,11 @@ It is Git-ignored. Existing credentials were copied once during this integration
 runtime never reads another checkout. On another machine, configure the secret
 locally. After rotating the Worker's secret, update this file or the environment
 and restart Android Tools so it inherits environment changes. Missing or malformed
-configuration reports setup instructions; HTTP 401/403 means check the secret,
-429 means rate limited, and timeout/network errors require checking connectivity.
+configuration reports setup instructions; HTTP 401/403 means check the secret
+and Cloudflare access rules, not necessarily an invalid credential. The client
+identifies itself as `AndroidTools/1.0` because Cloudflare can block Python's
+default User-Agent with HTTP 403 (error 1010) before Worker authorization runs.
+HTTP 429 means rate limited, and timeout/network errors require checking connectivity.
 Failures never log the secret or raw server response. Manual and None comment
 modes do not require credentials. Standalone client usage (creates a real link):
 `python shortlink_client.py "https://readmore24.online/nbwt4d"`.
@@ -220,17 +230,30 @@ proprietary invisible pixel/audio watermarks.** Unknown SEI may remain. Missing
 dependencies, unsupported inspection, cleaner failure or incomplete verification
 stop publication; the original file is never used as an uncleaned fallback.
 
-Jobs remain under `%LOCALAPPDATA%/AndroidTools/douyin-jobs/<job-id>/` (fallback:
-`~/AndroidTools/douyin-jobs/`). Successful stages retain `original.mp4`,
-`cleaned.mp4`, `cleaning-report.json` and `result.json`; originals are never
-overwritten. Imported videos also remain on phone. Savetik/CDN access challenges,
+Jobs live under `%LOCALAPPDATA%/AndroidTools/douyin-jobs/<job-id>/` (fallback:
+`~/AndroidTools/douyin-jobs/`). After each verified publication and optional comment
+attempt, Douyin Reels removes that job's imported phone video, gallery entry and
+empty import album, plus PC `original.mp4` and `cleaned.mp4`. JSON cleaning reports
+and results remain. Comment failure does not prevent cleanup of a verified Reel.
+Failed or uncertain publications retain media for inspection; their PC copies
+expire with the session. Unverified phone uploads are not automatically removed.
+Phone or PC media cleanup failure preserves **Published**, logs a warning with
+remaining files, and continues to the next queued video. Cleanup warnings appear
+in the session summary and do not count as publication failures. Other phone media
+and standard Reels are unchanged.
+Savetik/CDN access challenges,
 rate limits and unsupported responses stop safely; no challenge bypass or automatic
 download retries are attempted. Downloads have a 1 GiB / 20-minute limit.
 
 Each session also keeps `<session-id>/session.json` plus per-video status JSON
 files. Assignments are written before publication; per-video status files update
 during processing, and the session summary includes all accepted jobs at exit.
-These files retain results for manual inspection, not automatic retry/resume.
+Only the 3 most recently created sessions are kept across all devices. Older
+inactive sessions and their owned job folders are deleted, including stopped
+sessions that could otherwise continue. Resuming does not make a session newer.
+Retention runs before downloads and at session exit. Active sessions are protected
+and may temporarily exceed the limit. Legacy job folders with no identifiable
+session are kept with a warning rather than deleted by guesswork.
 
 Comments target the exact newly verified Reel and selected Page, not an arbitrary
 first Reel. Submission happens once, followed by matching-text/Page verification.

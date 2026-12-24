@@ -324,6 +324,73 @@ class PipelineTests(unittest.TestCase):
             reels.publish_batch.assert_not_called()
             operation.side_effect = None
 
+    def generated_videos(self, status='Published', cleanup_status='Phone removed'):
+        def download(source, destination, *args):
+            destination.write_bytes(b'original')
+        def clean(command, source, destination, *args):
+            destination.write_bytes(b'cleaned')
+            destination.with_name('cleaning-report.json').write_text('{}')
+        douyin.download_video.side_effect = download
+        douyin.clean_video.side_effect = clean
+        reels.publish_batch.return_value = dict(ok=status == 'Published', message='Result',
+            douyin_results=[dict(page(), status=status, comment_status='Failed', cleanup_status=cleanup_status,
+                                cleanup_detail='Phone result')])
+
+    def test_published_media_removed_even_when_comment_fails_reports_kept(self):
+        self.generated_videos()
+        result = self.run_pipeline()
+        directory = Path(result['job_directory'])
+        self.assertFalse((directory / 'original.mp4').exists())
+        self.assertFalse((directory / 'cleaned.mp4').exists())
+        self.assertTrue((directory / 'cleaning-report.json').exists())
+        self.assertEqual(result['douyin_results'][0]['cleanup_status'], 'Removed')
+        self.assertEqual(json.loads((directory / 'result.json').read_text())['douyin_results'][0]['status'], 'Published')
+        self.assertTrue(reels.publish_batch.call_args.kwargs['cleanup_imported'])
+
+    def test_unknown_publication_keeps_both_pc_videos(self):
+        self.generated_videos(status='Unknown', cleanup_status='Retained')
+        result = self.run_pipeline()
+        directory = Path(result['job_directory'])
+        self.assertTrue((directory / 'original.mp4').exists())
+        self.assertTrue((directory / 'cleaned.mp4').exists())
+
+    def test_phone_cleanup_failure_still_reclaims_pc_space_without_stopping_queue(self):
+        self.generated_videos(cleanup_status='Failed')
+        result = self.run_pipeline()
+        self.assertTrue(result['ok'])
+        self.assertFalse(result.get('fatal', False))
+        self.assertFalse((Path(result['job_directory']) / 'original.mp4').exists())
+        self.assertEqual(result['douyin_results'][0]['status'], 'Published')
+        self.assertIn('Media cleanup warning', result['message'])
+
+    def test_pc_cleanup_failure_preserves_published_and_is_nonfatal(self):
+        self.generated_videos()
+        with mock.patch('douyin_storage.remove_local_videos', side_effect=RuntimeError('disk denied')):
+            result = self.run_pipeline()
+        self.assertTrue(result['ok'])
+        self.assertFalse(result.get('fatal', False))
+        self.assertEqual(result['douyin_results'][0]['status'], 'Published')
+        self.assertIn('disk denied', result['douyin_results'][0]['cleanup_detail'])
+        saved = json.loads((Path(result['job_directory']) / 'result.json').read_text())
+        self.assertEqual(saved['douyin_results'][0]['cleanup_status'], 'Failed')
+        self.assertTrue(saved['ok'])
+
+    def test_media_cleanup_warning_does_not_clear_existing_fatal_state(self):
+        self.generated_videos(cleanup_status='Failed')
+        reels.publish_batch.return_value.update(ok=False, fatal=True)
+        result = self.run_pipeline()
+        self.assertFalse(result['ok'])
+        self.assertTrue(result['fatal'])
+
+    def test_session_ownership_written_before_download_starts(self):
+        session_id = 'a' * 32
+        def download(source, destination, *args):
+            owner = json.loads(destination.with_name('owner.json').read_text())
+            self.assertEqual(owner['session_id'], session_id)
+        douyin.download_video.side_effect = download
+        douyin.run_pipeline('adb', 'PHONE', self.request, self.emit, self.stopped,
+                            phone=mock.Mock(), session_id=session_id)
+
     def test_stop_during_cleaning_prevents_publication(self):
         douyin.clean_video.side_effect = lambda *args: self.stopped.set()
         result = self.run_pipeline()

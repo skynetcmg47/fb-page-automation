@@ -209,6 +209,8 @@ class DouyinUiTests(unittest.TestCase):
                 mock.patch.object(self.app, 'start_worker') as worker:
             self.tab.publish_button.invoke()
         confirmation = confirm.call_args.args[1]
+        self.assertIn('Only 3 newest sessions', confirmation)
+        self.assertIn('gallery entry', confirmation)
         for text in ('https://v.douyin.com/MShZqgsmg98/', 'Test caption', 'Test comment', 'Business / One'):
             self.assertIn(text, confirmation)
         request = worker.call_args.args[0]

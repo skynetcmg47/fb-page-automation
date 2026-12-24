@@ -15,7 +15,7 @@ MAX_RESPONSE_BYTES = 64 * 1024
 ERROR_MESSAGES = {
     1: 'Auto Link request failed; no comment submitted.',
     2: 'Set WORKERLINKS_SECRET or configure .shortlink-credentials.json in Android Tools.',
-    3: 'Auto Link authorization failed (HTTP 401/403). Check WORKERLINKS_SECRET; no comment submitted.',
+    3: 'Auto Link access denied (HTTP 401/403). Check WORKERLINKS_SECRET and Cloudflare access rules; no comment submitted.',
     4: 'Auto Link request timed out; no comment submitted.',
     5: 'Auto Link connection failed; no comment submitted.',
     6: 'Auto Link returned an invalid response; no comment submitted.',
@@ -98,7 +98,7 @@ def create_link(destination, secret=None, timeout=15):
     request = urllib.request.Request(ORIGIN + '/api/links',
         data=json.dumps({'url': destination, 'count': 1}).encode('utf-8'),
         headers={'Authorization': 'Bearer ' + secret, 'Content-Type': 'application/json',
-                 'Accept': 'application/json'}, method='POST')
+                 'Accept': 'application/json', 'User-Agent': 'AndroidTools/1.0'}, method='POST')
     opener = urllib.request.build_opener(RejectRedirects())
     try:
         with opener.open(request, timeout=timeout) as response:

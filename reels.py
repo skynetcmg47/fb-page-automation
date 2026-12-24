@@ -169,6 +169,7 @@ class ReelPhone(Phone):
         self.share_attempted = False
         self.owned_composer = False
         self.deadline = None
+        self.recovery_detail = ''
 
     def run(self, *arguments, timeout=45):
         timeout = min(timeout, 15)
@@ -238,6 +239,9 @@ class ReelPhone(Phone):
     def has(self, window, text):
         return self.find(window, text) is not None
 
+    def is_insights(self, window):
+        return any(self.has(window, label) for label in ('Reel insights', 'Post insights'))
+
     def wait_window(self, predicate, message, timeout=20):
         deadline = time.monotonic() + timeout
         last_error = ''
@@ -269,7 +273,7 @@ class ReelPhone(Phone):
                 self.press(window, 'Not now')
             elif self.has(window, 'Home') and self.has(window, 'Content'):
                 self.press(window, 'Home')
-            elif self.has(window, 'Reel insights'):
+            elif self.is_insights(window):
                 self.press(window, 'Back')
             else:
                 raise RuntimeError('Unsupported Business Suite screen. Open Home and retry; existing drafts are kept.')
@@ -383,7 +387,7 @@ class ReelPhone(Phone):
         if self.has(window, 'Not now') and self.has(window, 'Connect to Instagram'):
             self.press(window, 'Not now')
             window = self.window()
-        if self.has(window, 'Reel insights'):
+        if self.is_insights(window):
             self.press(window, 'Back')
             window = self.window()
         if self.is_home(window):
@@ -430,8 +434,7 @@ class ReelPhone(Phone):
         return [rectangles[key] for key in sorted(rectangles)][:6]
 
     def reel_identity(self):
-        window = self.window()
-        self.label(window, 'Reel insights')
+        window = self.wait_window(self.is_insights, 'Reel/Post insights did not open.')
         date = next((node for node in window.iter('node')
                      if re.match(r'^Reel\s+\S+\s+[A-Za-z]{3}\s+[A-Za-z]{3}\s+\d', node.get('text', ''))), None)
         if date is None:
@@ -486,29 +489,70 @@ class ReelPhone(Phone):
         self.owned_composer = False
         has_album = lambda view: any(node.get('content-desc', '').startswith('Select album,')
                                     for node in view.iter('node'))
-        window = self.wait_window(lambda view: has_album(view) or self.has(view, 'All video posts are now reels'),
+        def album_menu(view):
+            options = [node for node in view.iter('node')
+                       if node.get('content-desc', '').startswith('Select album,')]
+            return bool(options) and not any(node.get('class') == 'android.widget.Spinner' for node in options) \
+                and (len(options) > 1 or any(node.get('content-desc', '').endswith(', selected') for node in options))
+
+        gallery_ready = lambda view: (has_album(view) or self.has(view, 'All video posts are now reels')
+                                      or self.has(view, 'Continue editing your last reel?'))
+        window = self.wait_window(gallery_ready,
                                   'Reel gallery did not open. Handle permission prompts manually.')
-        if self.has(window, 'All video posts are now reels'):
-            self.press(window, 'Got it')
-            window = self.wait_window(has_album, 'Reel gallery did not open after introduction.')
-        self.owned_composer = True
-        album_button = next((node for node in window.iter('node')
-                             if node.get('content-desc', '').startswith('Select album,')), None)
-        if album_button is None:
-            raise RuntimeError('Cannot identify gallery album selector.')
-        self.tap(clickable(window, album_button))
-        window = self.window()
+        for unused in range(3):
+            if self.has(window, 'Continue editing your last reel?'):
+                self.owned_composer = False
+                self.label(window, 'There were unsaved edits to your most recent reel.')
+                self.emit('log', message='Saving previous unsaved Reel as a draft before opening imported video.')
+                self.press(window, 'SAVE AS DRAFT')
+                window = self.wait_window(lambda view: gallery_ready(view)
+                                          and not self.has(view, 'Continue editing your last reel?'),
+                                          'Previous Reel draft dialog did not close after saving.')
+            elif self.has(window, 'All video posts are now reels'):
+                self.owned_composer = True
+                for attempt in range(3):
+                    self.press(window, 'Got it')
+                    try:
+                        window = self.wait_window(lambda view: gallery_ready(view)
+                                                  and not self.has(view, 'All video posts are now reels'),
+                                                  'Reel gallery did not open after introduction.', timeout=5)
+                        break
+                    except DEVICE_ERRORS:
+                        if attempt == 2:
+                            raise
+                        window = self.window()
+                        self.label(window, 'All video posts are now reels')
+                        self.emit('log', message='Reel introduction still visible; retrying Got it only.')
+            else:
+                self.owned_composer = True
+                break
+        else:
+            raise RuntimeError('Reel gallery remained blocked after saving previous edits or introduction.')
+        if not album_menu(window):
+            album_button = next((node for node in window.iter('node')
+                                 if node.get('class') == 'android.widget.Spinner'
+                                 and node.get('content-desc', '').startswith('Select album,')), None)
+            if album_button is None:
+                raise RuntimeError('Cannot identify gallery album selector.')
+            self.tap(clickable(window, album_button))
+            window = self.wait_window(album_menu, 'Reel album list did not open. No gallery item selected.')
         for unused in range(40):
+            if not album_menu(window):
+                raise RuntimeError('Reel album list closed before album selection. No gallery item selected.')
             target = self.find(window, f'Select album, {album}')
+            if target is None:
+                target = self.find(window, f'Select album, {album}, selected')
             if target is None:
                 target = self.find(window, album)
             if target is not None:
                 self.tap(clickable(window, target))
                 break
-            signature = tuple(node.get('text') for node in window.iter('node') if node.get('text'))
+            signature = tuple((node.get('text'), node.get('content-desc')) for node in window.iter('node')
+                              if node.get('text') or node.get('content-desc'))
             self.scroll(window, True)
             window = self.window()
-            if signature == tuple(node.get('text') for node in window.iter('node') if node.get('text')):
+            if signature == tuple((node.get('text'), node.get('content-desc')) for node in window.iter('node')
+                                  if node.get('text') or node.get('content-desc')):
                 raise RuntimeError('Imported video album is not visible. No gallery item selected.')
         else:
             raise RuntimeError('Imported video album was not found within 40 scrolls.')
@@ -580,17 +624,21 @@ class ReelPhone(Phone):
         raise RuntimeError(f'Publication not verified within {timeout} seconds. {last_error} Inspect Page before retrying.')
 
     def recover(self):
+        self.recovery_detail = ''
         try:
             for unused in range(6):
                 try:
                     window = self.window(attempts=1)
-                except DEVICE_ERRORS:
+                except DEVICE_ERRORS as error:
+                    self.recovery_detail = str(error)
                     if self.owned_composer and not self.share_attempted and self.activity() == EDITOR_ACTIVITY:
                         self.back()
                         continue
-                    return False
+                    time.sleep(0.5)
+                    continue
                 if self.is_home(window):
                     self.owned_composer = False
+                    self.recovery_detail = ''
                     return True
                 if self.owned_composer:
                     if self.has(window, 'Discard') and any(self.has(window, label) for label in
@@ -602,19 +650,24 @@ class ReelPhone(Phone):
                         self.back()
                 else:
                     self.home()
-            return False
-        except DEVICE_ERRORS:
-            return False
+            if not self.recovery_detail:
+                self.recovery_detail = 'Home not reached after six recovery steps.'
+        except DEVICE_ERRORS as error:
+            self.recovery_detail = str(error)
+        self.emit('log', message='Home recovery failed: ' + self.recovery_detail)
+        return False
 
 
 def publish_batch(adb, serial, request, emit, stopped, phone=None,
                   status_event='reel_status', results_key='reel_results',
-                  prepared=False, comment_factory=None):
+                  prepared=False, comment_factory=None, cleanup_imported=False):
     video = validate_video(request.get('video'))
     caption = validate_caption(request.get('caption'))
     comment = validate_comment(request.get('comment', ''))
     wants_comment = bool(comment or comment_factory)
     pages = validate_pages(request.get('pages'))
+    if cleanup_imported and len(pages) != 1:
+        raise RuntimeError('Automatic import cleanup requires exactly one Page per video.')
     if phone is None:
         if wants_comment:
             from reel_comments import CommentPhone
@@ -624,6 +677,9 @@ def publish_batch(adb, serial, request, emit, stopped, phone=None,
     results = [dict(page, status='Pending', detail='',
                     comment_status='Pending' if wants_comment else 'Not requested', comment_detail='') for page in pages]
     fatal = False
+    destination = None
+    if cleanup_imported:
+        results[0].update(cleanup_status='Pending', cleanup_detail='')
 
     def update(index, status, detail=''):
         results[index].update(status=status, detail=detail)
@@ -646,10 +702,15 @@ def publish_batch(adb, serial, request, emit, stopped, phone=None,
         if stopped.is_set():
             raise RuntimeError('Stopped before video import.')
         album = 'AndroidToolsReel_' + uuid.uuid4().hex
-        emit('log', message=f'Importing {video.name} into unique album {album}; PC original kept.')
+        emit('log', message=f'Importing {video.name} into unique album {album}; ' + (
+            'PC copies kept until publication is verified.' if cleanup_imported else 'PC original kept.'))
         destination = media.copy_file(adb, serial, video, scan_timeout=30,
                                       destination_directory='/sdcard/Movies/' + album)
-        emit('log', message=f'Video indexed: {destination}. Imported video will remain on phone.')
+        emit('log', message=f'Video indexed: {destination}. ' + (
+            'Import will be removed after verified publication and commenting.' if cleanup_imported
+            else 'Imported video will remain on phone.'))
+        if cleanup_imported:
+            results[0]['imported_video'] = destination
         for index, page in enumerate(pages):
             if stopped.is_set():
                 break
@@ -722,6 +783,21 @@ def publish_batch(adb, serial, request, emit, stopped, phone=None,
                 update(index, 'Skipped', 'Batch stopped before this Page.')
             elif pending_comment:
                 update(index, row['status'], row['detail'])
+        if cleanup_imported:
+            row = results[0]
+            if row['status'] == 'Published' and destination:
+                try:
+                    from remove_media import remove_reel_import
+                    detail = remove_reel_import(adb, serial, destination)
+                    row.update(cleanup_status='Phone removed', cleanup_detail=detail)
+                    emit('log', message=detail)
+                except DEVICE_ERRORS as error:
+                    row.update(cleanup_status='Failed', cleanup_detail=f'Phone cleanup failed for {destination}: {error}')
+                    emit('log', message=f'Cleanup warning; Reel remains Published. Phone cleanup failed: {error}')
+            else:
+                row.update(cleanup_status='Retained',
+                           cleanup_detail='Publication not verified; media kept for inspection.')
+            update(0, row['status'], row['detail'])
     counts = Counter(row['status'] for row in results)
     message = (f'Reels: {counts["Published"]}/{len(results)} published, {counts["Failed"]} failed, '
                f'{counts["Unknown"]} unknown, {counts["Skipped"]} skipped.')
@@ -732,6 +808,8 @@ def publish_batch(adb, serial, request, emit, stopped, phone=None,
         message += f' Comments: {sum(row["comment_status"] == "Posted" for row in results)}/{len(results)} verified.'
         if any(row['comment_status'] == 'Unknown' for row in results):
             message += ' Inspect unknown comments before retrying; no automatic resubmission.'
+    if cleanup_imported and results[0]['cleanup_status'] == 'Failed':
+        message += ' Phone cleanup warning; publication unchanged. ' + results[0]['cleanup_detail']
     return {'ok': counts['Published'] == len(results) and comment_ok, 'message': message,
             'cancelled': stopped.is_set() and not counts['Failed'] and not counts['Unknown']
                          and not any(row['comment_status'] in ('Failed', 'Unknown') for row in results),

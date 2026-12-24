@@ -218,6 +218,29 @@ class CommentPhoneTests(unittest.TestCase):
         self.assertEqual(reel_comments.comment_count(screen(comment=True), 'One', 'Test comment'), 1)
 
 
+class RecoveryTests(unittest.TestCase):
+    def test_stale_comment_flag_on_post_insights_delegates_to_home_recovery(self):
+        phone = reel_comments.CommentPhone('adb', 'PHONE')
+        phone.comment_open = True
+        insights = node('Post insights')
+        phone.window = mock.Mock(return_value=insights)
+        phone.back = mock.Mock()
+        with mock.patch.object(reels.ReelPhone, 'recover', return_value=True) as recover:
+            self.assertTrue(phone.recover())
+        self.assertFalse(phone.comment_open)
+        recover.assert_called_once_with()
+        phone.back.assert_not_called()
+
+    def test_comment_read_error_retries_without_blind_back(self):
+        phone = reel_comments.CommentPhone('adb', 'PHONE')
+        phone.comment_open = True
+        phone.window = mock.Mock(side_effect=[RuntimeError('UI busy'), node('Post insights')])
+        phone.back = mock.Mock()
+        with mock.patch.object(reels.ReelPhone, 'recover', return_value=True), mock.patch('reel_comments.time.sleep'):
+            self.assertTrue(phone.recover())
+        self.assertFalse(phone.comment_open)
+        phone.back.assert_not_called()
+
 class CommentBatchTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

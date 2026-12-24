@@ -94,6 +94,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(request.get_method(), 'POST')
         self.assertEqual(request.get_header('Authorization'), 'Bearer ' + SECRET)
         self.assertEqual(request.get_header('Content-type'), 'application/json')
+        self.assertEqual(request.get_header('User-agent'), 'AndroidTools/1.0')
         self.assertEqual(json.loads(request.data), {'url': DESTINATION, 'count': 1})
         self.assertEqual(self.opener.open.call_args.kwargs['timeout'], 15)
         self.response.read.assert_called_once_with(64 * 1024 + 1)
@@ -132,6 +133,9 @@ class RequestTests(unittest.TestCase):
             self.assertNotIn('credential-value', str(raised.exception))
             self.opener.open.assert_called_once()
             self.assertTrue(body.closed)
+            if status in (401, 403):
+                self.assertIn('WORKERLINKS_SECRET', str(raised.exception))
+                self.assertIn('Cloudflare access rules', str(raised.exception))
         self.response.read.assert_not_called()
 
     def test_network_and_timeout_errors_redacted_without_retry(self):
@@ -200,6 +204,7 @@ script = sys.argv[1]
 sys.argv = [script, 'https://readmore24.online/nbwt4d']
 def respond(request, timeout):
     assert request.get_header('Authorization') == 'Bearer test-worker-secret'
+    assert request.get_header('User-agent') == 'AndroidTools/1.0'
     response = mock.MagicMock()
     response.__enter__.return_value.read.return_value = json.dumps({'links': ['https://short.dudutools.store/fresh']}).encode()
     return response

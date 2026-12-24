@@ -231,8 +231,10 @@ class ComposerTests(unittest.TestCase):
         self.phone.home = mock.Mock(return_value=screen(node('One'), node('Reel')))
 
     def composer_windows(self, video_count=1, instagram_enabled='false', caption='Test caption'):
-        gallery = screen(node(description='Select album, Gallery', press=True))
-        albums = screen(node(description='Select album, BatchAlbum', press=True))
+        gallery = screen(node(description='Select album, Gallery', press=True,
+                              **{'class': 'android.widget.Spinner'}))
+        albums = screen(node(description='Select album, Gallery, selected', press=True),
+                        node(description='Select album, BatchAlbum', press=True))
         videos = screen(node(description='Select album, BatchAlbum'),
                         *[node(description=f'Create reel with Video, item {index}', press=True)
                           for index in range(video_count)])
@@ -284,6 +286,163 @@ class ComposerTests(unittest.TestCase):
         with mock.patch('reels.time.sleep'):
             self.phone.compose(page(), 'BatchAlbum', 'Test caption')
         self.phone.press.assert_any_call(intro, 'Got it')
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_previous_unsaved_reel_is_saved_before_introduction_and_gallery(self):
+        previous = screen(node('Continue editing your last reel?'),
+                          node('There were unsaved edits to your most recent reel.'),
+                          node('SAVE AS DRAFT', press=True), node('DISCARD', press=True))
+        intro = screen(node('All video posts are now reels'), node('Got it', press=True))
+        self.phone.window = mock.Mock(side_effect=[previous, intro] + self.composer_windows())
+        self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.phone.press.assert_any_call(previous, 'SAVE AS DRAFT')
+        self.assertFalse(any(call.args[1] in ('DISCARD', 'CONTINUE EDITING')
+                             for call in self.phone.press.call_args_list))
+        self.assertTrue(self.phone.owned_composer)
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_previous_reel_without_save_option_is_not_discarded_or_claimed(self):
+        previous = screen(node('Continue editing your last reel?'),
+                          node('There were unsaved edits to your most recent reel.'),
+                          node('DISCARD', press=True))
+        self.phone.window = mock.Mock(return_value=previous)
+        self.phone.home.return_value = screen(node('One'), node('Reel', press=True))
+        self.phone.press = reels.ReelPhone.press.__get__(self.phone)
+        with self.assertRaisesRegex(RuntimeError, 'SAVE AS DRAFT'):
+            self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.assertFalse(self.phone.owned_composer)
+        self.assertFalse(self.phone.share_attempted)
+        self.assertEqual(self.phone.tap.call_count, 1)
+
+    def test_repeated_previous_reel_prompt_is_bounded_without_claiming_old_edits(self):
+        previous = screen(node('Continue editing your last reel?'),
+                          node('There were unsaved edits to your most recent reel.'),
+                          node('SAVE AS DRAFT', press=True))
+        self.phone.window = mock.Mock(return_value=previous)
+        with mock.patch('reels.time.monotonic', side_effect=itertools.count(0, 5)), \
+                self.assertRaisesRegex(RuntimeError, 'draft dialog did not close'):
+            self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.assertLess(self.phone.window.call_count, 10)
+        self.phone.press.assert_any_call(previous, 'SAVE AS DRAFT')
+        self.assertEqual(sum(call.args[1] == 'SAVE AS DRAFT' for call in self.phone.press.call_args_list), 1)
+        self.assertFalse(self.phone.owned_composer)
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_slow_draft_and_introduction_transitions_are_each_tapped_once(self):
+        previous = screen(node('Continue editing your last reel?'),
+                          node('There were unsaved edits to your most recent reel.'),
+                          node('SAVE AS DRAFT', press=True))
+        intro = screen(node('All video posts are now reels'), node('Got it', press=True))
+        self.phone.window = mock.Mock(side_effect=[previous, previous, previous, intro, intro, intro]
+                                       + self.composer_windows())
+        self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        labels = [call.args[1] for call in self.phone.press.call_args_list]
+        self.assertEqual(labels.count('SAVE AS DRAFT'), 1)
+        self.assertEqual(labels.count('Got it'), 1)
+        self.assertTrue(self.phone.owned_composer)
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_previous_reel_after_introduction_does_not_inherit_new_composer_ownership(self):
+        intro = screen(node('All video posts are now reels'), node('Got it', press=True))
+        previous = screen(node('Continue editing your last reel?'), node('DISCARD', press=True))
+        self.phone.window = mock.Mock(side_effect=[intro, previous])
+        with self.assertRaisesRegex(RuntimeError, 'unsaved edits'):
+            self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.assertFalse(self.phone.owned_composer)
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_introduction_claims_new_composer_before_gallery_failure(self):
+        intro = screen(node('All video posts are now reels'), node('Got it', press=True))
+        self.phone.window = mock.Mock(return_value=intro)
+        self.phone.wait_window = mock.Mock(side_effect=[intro] + [RuntimeError('gallery unavailable')] * 3)
+        with self.assertRaisesRegex(RuntimeError, 'gallery unavailable'):
+            self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.assertTrue(self.phone.owned_composer)
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_ignored_introduction_tap_is_retried_only_after_fresh_known_screen(self):
+        intro = screen(node('All video posts are now reels'), node('Got it', press=True))
+        self.phone.window = mock.Mock(side_effect=[intro] * 7 + self.composer_windows())
+        with mock.patch('reels.time.monotonic', side_effect=itertools.count(0, 1)):
+            self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.assertEqual(sum(call.args[1] == 'Got it' for call in self.phone.press.call_args_list), 2)
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_introduction_retry_does_not_tap_unknown_screen(self):
+        intro = screen(node('All video posts are now reels'), node('Got it', press=True))
+        self.phone.wait_window = mock.Mock(side_effect=[intro, RuntimeError('gallery unavailable')])
+        self.phone.window = mock.Mock(return_value=screen(node('Other dialog'), node('Got it', press=True)))
+        with self.assertRaisesRegex(RuntimeError, 'All video posts are now reels'):
+            self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.assertEqual(sum(call.args[1] == 'Got it' for call in self.phone.press.call_args_list), 1)
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_album_scroll_uses_full_accessibility_labels_when_names_are_clipped(self):
+        windows = self.composer_windows()
+        albums = [screen(node(description='Select album, Gallery, selected', press=True),
+                         node('AndroidToolsReel_', description=f'Select album, AndroidToolsReel_{index}',
+                              press=True)) for index in range(2)]
+        self.phone.window = mock.Mock(side_effect=windows[:1] + albums + windows[1:])
+        self.phone.scroll = mock.Mock()
+        self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.assertEqual(self.phone.scroll.call_count, 2)
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_album_menu_waits_for_options_before_scrolling(self):
+        windows = self.composer_windows()
+        self.phone.window = mock.Mock(side_effect=[windows[0]] * 3 + windows[1:])
+        self.phone.scroll = mock.Mock()
+        self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.phone.scroll.assert_not_called()
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_unopened_album_menu_does_not_scroll_underlying_gallery(self):
+        self.phone.window = mock.Mock(return_value=self.composer_windows()[0])
+        self.phone.scroll = mock.Mock()
+        with mock.patch('reels.time.monotonic', side_effect=itertools.count(0, 5)), \
+                self.assertRaisesRegex(RuntimeError, 'album list did not open'):
+            self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.phone.scroll.assert_not_called()
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_already_open_album_menu_does_not_tap_first_option_as_selector(self):
+        windows = self.composer_windows()
+        self.phone.window = mock.Mock(side_effect=windows[1:])
+        self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.assertEqual(self.phone.tap.call_args_list[0].args[0].get('content-desc'), 'Select album, BatchAlbum')
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_selected_target_album_is_recognized_by_full_label(self):
+        windows = self.composer_windows()
+        windows[1] = screen(node(description='Select album, BatchAlbum, selected', press=True),
+                            node(description='Select album, Gallery', press=True))
+        self.phone.window = mock.Mock(side_effect=windows)
+        self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.assertEqual(self.phone.tap.call_args_list[1].args[0].get('content-desc'),
+                         'Select album, BatchAlbum, selected')
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_changed_gallery_album_header_is_not_an_open_album_menu(self):
+        gallery = self.composer_windows()[0]
+        other = screen(node(description='Select album, OtherAlbum', press=True,
+                            **{'class': 'android.widget.Spinner'}))
+        self.phone.window = mock.Mock(side_effect=itertools.chain([gallery], itertools.repeat(other)))
+        self.phone.scroll = mock.Mock()
+        with mock.patch('reels.time.monotonic', side_effect=itertools.count(0, 5)), \
+                self.assertRaisesRegex(RuntimeError, 'album list did not open'):
+            self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.phone.scroll.assert_not_called()
+        self.assertFalse(self.phone.share_attempted)
+
+    def test_album_scroll_stops_when_full_labels_do_not_change(self):
+        gallery = self.composer_windows()[0]
+        albums = screen(node(description='Select album, Gallery, selected', press=True),
+                        node('OtherAlbum', description='Select album, OtherAlbum', press=True))
+        self.phone.window = mock.Mock(side_effect=[gallery, albums, albums])
+        self.phone.scroll = mock.Mock()
+        with self.assertRaisesRegex(RuntimeError, 'album is not visible'):
+            self.phone.compose(page(), 'BatchAlbum', 'Test caption')
+        self.phone.scroll.assert_called_once()
         self.assertFalse(self.phone.share_attempted)
 
     def test_ascii_shell_quoting_and_literal_percent_s_preserve_caption(self):
@@ -397,6 +556,32 @@ class VerificationTests(unittest.TestCase):
                                  node(children=[node('See more below'), node(timestamp)], press=True)))
         self.assertEqual(phone.reel_identity(), ('See more below', timestamp))
 
+    def test_post_insights_reel_identity_waits_for_loaded_screen(self):
+        phone = reels.ReelPhone('adb', 'PHONE')
+        timestamp = 'Reel \u00b7 Wed Dec 16, 5:30am'
+        insights = screen(node('Post insights'),
+                          node(children=[node('Existing caption'), node(timestamp)], press=True))
+        phone.window = mock.Mock(side_effect=[screen(node('Content')), insights])
+        with mock.patch('reels.time.sleep'):
+            self.assertEqual(phone.reel_identity(), ('Existing caption', timestamp))
+
+    def test_post_insights_without_reel_timestamp_cannot_verify_publication(self):
+        phone = reels.ReelPhone('adb', 'PHONE')
+        phone.window = mock.Mock(return_value=screen(node('Post insights'),
+            node(children=[node('Existing caption'), node('Post Wed Dec 16, 5:30am')], press=True)))
+        with self.assertRaisesRegex(RuntimeError, 'published Reel timestamp'):
+            phone.reel_identity()
+
+    def test_published_screen_exits_post_insights_before_reading_reels(self):
+        phone = reels.ReelPhone('adb', 'PHONE')
+        insights = screen(node('Post insights'), node('Back', press=True))
+        content = screen(node('Content'), node('Reels', press=True))
+        published = self.empty_list()
+        phone.window = mock.Mock(side_effect=[insights, content, published])
+        phone.press = mock.Mock()
+        self.assertIs(phone.published_screen(), published)
+        self.assertEqual(phone.press.call_args_list, [mock.call(insights, 'Back'), mock.call(content, 'Reels')])
+
     def test_matching_old_caption_does_not_prove_success(self):
         start = datetime(2026, 12, 17, 5, 22, 13)
         end = datetime(2026, 12, 17, 5, 24)
@@ -507,6 +692,65 @@ class PreviewOcrTests(unittest.TestCase):
         self.assertIsNone(phone.deadline)
 
 
+class RecoveryTests(unittest.TestCase):
+    def test_home_accepts_both_insights_titles(self):
+        for title in ('Reel insights', 'Post insights'):
+            with self.subTest(title=title):
+                phone = reels.ReelPhone('adb', 'PHONE')
+                insights = screen(node(title), node('Back', press=True))
+                home = screen(node('Edit profile'), node('Facebook followers'))
+                phone.window = mock.Mock(side_effect=[insights, home])
+                phone.press = mock.Mock()
+                self.assertIs(phone.home(), home)
+                phone.press.assert_called_once_with(insights, 'Back')
+
+    def test_post_submit_recovery_leaves_post_insights_without_resubmitting(self):
+        phone = reels.ReelPhone('adb', 'PHONE')
+        phone.share_attempted = True
+        insights = screen(node('Post insights'), node('Back', press=True))
+        home = screen(node('Edit profile'), node('Facebook followers'))
+        phone.window = mock.Mock(side_effect=[insights, insights, home, home])
+        phone.press = mock.Mock()
+        phone.submit = mock.Mock()
+        self.assertTrue(phone.recover())
+        phone.press.assert_called_once_with(insights, 'Back')
+        phone.submit.assert_not_called()
+        self.assertEqual(phone.recovery_detail, '')
+
+    def test_transient_unreadable_screen_is_retried_without_blind_back(self):
+        phone = reels.ReelPhone('adb', 'PHONE')
+        phone.share_attempted = True
+        home = screen(node('Edit profile'), node('Facebook followers'))
+        phone.window = mock.Mock(side_effect=[RuntimeError('UI busy'), home])
+        phone.back = mock.Mock()
+        phone.shell = mock.Mock()
+        with mock.patch('reels.time.sleep'):
+            self.assertTrue(phone.recover())
+        phone.back.assert_not_called()
+        phone.shell.assert_not_called()
+
+    def test_persistent_unreadable_screen_preserves_failure_reason_without_navigation(self):
+        phone = reels.ReelPhone('adb', 'PHONE', mock.Mock())
+        phone.window = mock.Mock(side_effect=RuntimeError('ADB disconnected'))
+        phone.back = mock.Mock()
+        phone.shell = mock.Mock()
+        with mock.patch('reels.time.sleep'):
+            self.assertFalse(phone.recover())
+        self.assertEqual(phone.window.call_count, 6)
+        self.assertIn('ADB disconnected', phone.recovery_detail)
+        phone.back.assert_not_called()
+        phone.shell.assert_not_called()
+
+    def test_unowned_composer_draft_is_not_discarded(self):
+        phone = reels.ReelPhone('adb', 'PHONE')
+        phone.window = mock.Mock(return_value=screen(node('New reel'), node('Cancel', press=True)))
+        phone.press = mock.Mock()
+        phone.back = mock.Mock()
+        self.assertFalse(phone.recover())
+        self.assertIn('Existing Reel composer', phone.recovery_detail)
+        phone.press.assert_not_called()
+        phone.back.assert_not_called()
+
 class BatchTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -530,11 +774,11 @@ class BatchTests(unittest.TestCase):
     def submit(self):
         self.phone.share_attempted = True
 
-    def run_batch(self):
+    def run_batch(self, **kwargs):
         with mock.patch('sys.stdout', new_callable=io.StringIO):
             return reels.publish_batch('adb', 'PHONE', self.request,
                                        lambda kind, **fields: self.events.append(dict(type=kind, **fields)),
-                                       self.stopped, self.phone)
+                                       self.stopped, self.phone, **kwargs)
 
     def statuses(self, result):
         return [row['status'] for row in result['reel_results']]
@@ -548,6 +792,91 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([call.args[0]['name'] for call in self.phone.switch_page.call_args_list], ['One', 'Two'])
         self.assertEqual(self.phone.submit.call_count, 2)
         self.assertTrue(self.video.exists())
+
+    def test_douyin_cleanup_runs_only_after_publication_verification(self):
+        self.request['pages'] = self.pages[:1]
+        order = []
+        self.phone.verify_published.side_effect = lambda *args: order.append('verified')
+        with mock.patch('remove_media.remove_reel_import', side_effect=lambda *args: order.append('cleanup') or 'Removed'):
+            result = self.run_batch(cleanup_imported=True)
+        self.assertTrue(result['ok'])
+        self.assertEqual(order, ['verified', 'cleanup'])
+        self.assertEqual(result['reel_results'][0]['cleanup_status'], 'Phone removed')
+
+    def test_standard_reels_do_not_run_cleanup(self):
+        with mock.patch('remove_media.remove_reel_import') as cleanup:
+            self.assertTrue(self.run_batch()['ok'])
+        cleanup.assert_not_called()
+
+    def test_cleanup_refuses_shared_multi_page_video(self):
+        with self.assertRaisesRegex(RuntimeError, 'exactly one Page'):
+            self.run_batch(cleanup_imported=True)
+        self.copy.assert_not_called()
+
+    def test_unknown_publish_retains_media(self):
+        self.request['pages'] = self.pages[:1]
+        self.phone.verify_published.side_effect = RuntimeError('timeout')
+        with mock.patch('remove_media.remove_reel_import') as cleanup:
+            result = self.run_batch(cleanup_imported=True)
+        cleanup.assert_not_called()
+        self.assertEqual(result['reel_results'][0]['status'], 'Unknown')
+        self.assertEqual(result['reel_results'][0]['cleanup_status'], 'Retained')
+
+    def test_cleanup_failure_keeps_published_and_is_nonfatal_warning(self):
+        self.request['pages'] = self.pages[:1]
+        with mock.patch('remove_media.remove_reel_import', side_effect=RuntimeError('Permission denied')):
+            result = self.run_batch(cleanup_imported=True)
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['fatal'])
+        self.assertEqual(result['reel_results'][0]['status'], 'Published')
+        self.assertEqual(result['reel_results'][0]['cleanup_status'], 'Failed')
+        self.assertIn('cleanup warning', result['message'])
+        self.assertNotIn('queue stopped', result['message'])
+
+    def test_stop_after_verified_publish_still_cleans(self):
+        self.request['pages'] = self.pages[:1]
+        self.request['comment'] = 'Test comment'
+        self.phone.verify_published.side_effect = lambda *args: self.stopped.set()
+        with mock.patch('remove_media.remove_reel_import', return_value='Removed') as cleanup:
+            result = self.run_batch(cleanup_imported=True)
+        cleanup.assert_called_once()
+        self.assertEqual(result['reel_results'][0]['comment_status'], 'Skipped')
+
+    def test_comment_failure_still_cleans_after_attempt(self):
+        self.request['pages'] = self.pages[:1]
+        self.request['comment'] = 'Test comment'
+        self.phone = mock.Mock(spec=reels.ReelPhone)
+        self.phone.load_pages.return_value = self.pages
+        self.phone.recover.return_value = True
+        self.phone.add_comment = mock.Mock()
+        order = []
+        def comment(*args):
+            order.append('comment')
+            raise RuntimeError('comment failed')
+        self.phone.add_comment.side_effect = comment
+        with mock.patch('remove_media.remove_reel_import', side_effect=lambda *args: order.append('cleanup') or 'Removed'):
+            result = self.run_batch(cleanup_imported=True)
+        self.assertEqual(order, ['comment', 'cleanup'])
+        self.assertEqual(result['reel_results'][0]['status'], 'Published')
+        self.assertEqual(result['reel_results'][0]['comment_status'], 'Failed')
+
+    def test_cleanup_warning_does_not_override_user_stop(self):
+        self.request['pages'] = self.pages[:1]
+        self.phone.verify_published.side_effect = lambda *args: self.stopped.set()
+        with mock.patch('remove_media.remove_reel_import', side_effect=RuntimeError('cleanup failed')):
+            result = self.run_batch(cleanup_imported=True)
+        self.assertTrue(result['cancelled'])
+        self.assertFalse(result['fatal'])
+
+    def test_cleanup_warning_does_not_hide_unrecoverable_phone(self):
+        self.request['pages'] = self.pages[:1]
+        self.request['comment'] = 'Test comment'
+        self.phone.add_comment = mock.Mock()
+        self.phone.recover.return_value = False
+        with mock.patch('remove_media.remove_reel_import', side_effect=RuntimeError('cleanup failed')):
+            result = self.run_batch(cleanup_imported=True)
+        self.assertTrue(result['fatal'])
+        self.assertEqual(result['reel_results'][0]['status'], 'Published')
 
     def test_safe_pre_submit_error_continues_only_after_recovery(self):
         self.phone.compose.side_effect = [RuntimeError('editor unreadable'), None]
